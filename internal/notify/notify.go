@@ -11,6 +11,10 @@ import (
 // Notifier delivers a notification to the user.
 type Notifier interface {
 	Notify(ctx context.Context, n model.Notification) error
+	// Remove deletes one notification identified by tag and group.
+	Remove(tag, group string) error
+	// RemoveGroup deletes every notification in a group.
+	RemoveGroup(group string) error
 	Close() error
 }
 
@@ -37,7 +41,19 @@ func (c *Console) Notify(_ context.Context, n model.Notification) error {
 		"duration", n.Duration,
 		"launch", n.Launch,
 		"buttons", len(n.Actions),
+		"tag", n.Tag,
+		"group", n.Group,
 	)
+	return nil
+}
+
+func (c *Console) Remove(tag, group string) error {
+	c.log.Info("toast remove", "tag", tag, "group", group)
+	return nil
+}
+
+func (c *Console) RemoveGroup(group string) error {
+	c.log.Info("toast group remove", "group", group)
 	return nil
 }
 

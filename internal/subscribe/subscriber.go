@@ -58,12 +58,14 @@ func (s Status) String() string {
 
 // Options configures a Subscriber.
 type Options struct {
-	Server    config.Server
-	Topics    []string
-	State     State
-	Logger    *slog.Logger
-	OnMessage func(model.Message)
-	OnStatus  func(Status, error)
+	Server          config.Server
+	Topics          []string
+	State           State
+	Logger          *slog.Logger
+	OnMessage       func(model.Message)
+	OnMessageDelete func(model.Message)
+	OnMessageClear  func(model.Message)
+	OnStatus        func(Status, error)
 	// OnStale is called for replayed messages that are older than MaxAge.
 	OnStale func(model.Message, time.Duration)
 	// Watchdog disconnects a stream that has been silent for this long.
@@ -249,10 +251,18 @@ func (s *Subscriber) streamOnce(ctx context.Context) (bool, error) {
 				continue
 			}
 			s.opts.OnMessage(m)
+		case model.EventMessageDel:
+			if s.opts.OnMessageDelete != nil {
+				s.opts.OnMessageDelete(m)
+			}
+		case model.EventMessageClr:
+			if s.opts.OnMessageClear != nil {
+				s.opts.OnMessageClear(m)
+			}
 		case model.EventKeepalive:
 			// watchdog already reset
 		default:
-			// message_delete / message_clear / poll_request
+			// poll_request
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -465,17 +475,25 @@ func (s *Subscriber) pollOnce(ctx context.Context, since string) (start int64, e
 			s.log.Warn("invalid ndjson line", "err", err)
 			continue
 		}
-		if m.Event != model.EventMessage {
-			continue
-		}
 		m.Raw = string(line)
-		if m.Priority <= 0 {
-			m.Priority = 3
+		switch m.Event {
+		case model.EventMessage:
+			if m.Priority <= 0 {
+				m.Priority = 3
+			}
+			if !s.observe(&m) {
+				continue
+			}
+			s.opts.OnMessage(m)
+		case model.EventMessageDel:
+			if s.opts.OnMessageDelete != nil {
+				s.opts.OnMessageDelete(m)
+			}
+		case model.EventMessageClr:
+			if s.opts.OnMessageClear != nil {
+				s.opts.OnMessageClear(m)
+			}
 		}
-		if !s.observe(&m) {
-			continue
-		}
-		s.opts.OnMessage(m)
 	}
 	return start, scanner.Err()
 }

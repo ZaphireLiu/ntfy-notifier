@@ -1,0 +1,6 @@
+# Check out text files with LF on every platform.
+#
+# Git stores LF, but a Windows checkout with core.autocrlf=true (the default on
+# GitHub's windows-latest runners) converts to CRLF, and gofmt reports every
+# CRLF file as unformatted — failing CI's formatting job on Windows only.
+* text=auto eol=lf

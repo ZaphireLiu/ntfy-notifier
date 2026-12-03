@@ -303,6 +303,64 @@ func TestStatusAggregatorClearsStaleError(t *testing.T) {
 	}
 }
 
+func TestDeleteAndClearCallbacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		fmt.Fprintln(w, `{"id":"a1","time":100,"event":"open","topic":"sms"}`)
+		fmt.Fprintln(w, `{"id":"m1","time":101,"event":"message","topic":"sms","message":"hello"}`)
+		fmt.Fprintln(w, `{"id":"m1","time":102,"event":"message_delete","topic":"sms"}`)
+		fmt.Fprintln(w, `{"id":"","time":103,"event":"message_clear","topic":"sms"}`)
+		w.(http.Flusher).Flush()
+	}))
+	defer srv.Close()
+
+	deleted := make(chan model.Message, 4)
+	cleared := make(chan model.Message, 4)
+	sub, err := New(Options{
+		Server:          config.Server{BaseURL: srv.URL, Mode: "stream"},
+		Topics:          []string{"sms"},
+		Logger:          logx.Nop(),
+		OnMessage:       func(model.Message) {},
+		OnMessageDelete: func(m model.Message) { deleted <- m },
+		OnMessageClear:  func(m model.Message) { cleared <- m },
+		Watchdog:        2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case m := <-deleted:
+		if m.ID != "m1" || m.Topic != "sms" {
+			t.Fatalf("delete callback = %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for delete callback")
+	}
+	select {
+	case m := <-cleared:
+		if m.Topic != "sms" {
+			t.Fatalf("clear callback = %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for clear callback")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("subscriber did not stop")
+	}
+}
+
 func TestStaleMessageDroppedButCursorAdvanced(t *testing.T) {
 	oldTime := time.Now().Add(-10 * time.Minute).Unix()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

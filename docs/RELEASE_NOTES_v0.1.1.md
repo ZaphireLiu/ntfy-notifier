@@ -19,7 +19,7 @@
 
 - 未签名 exe，首次运行会有 SmartScreen 提示
 - v0.1.1 中修改 `config.toml` 后需要重启；Lua 脚本支持热重载（后续代码已支持配置热重载）
-- v0.1.1 中多 topic 403 降级、Toast `Tag/Group` 替换、安装包暂未实现（403 降级已在后续代码实现）
+- v0.1.1 中多 topic 403 降级、Toast `Tag/Group` 替换、安装包暂未实现（403 降级和 Tag/Group 已在后续代码实现）
 - 勿扰 / 专注助手开启时横幅会被系统抑制，通知仍会进入通知中心
 - 当前只提供 Windows amd64 构建
 

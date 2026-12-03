@@ -11,7 +11,8 @@ M0 / M0.5 已在 Windows 真机验证（Toast、scheme、剪贴板、清理）�
 - `config.toml` 与 Lua 脚本热重载
 - 每 topic 一个 Lua VM、沙箱、200ms 超时、热重载
 - 默认映射与脚本自定义映射
-- Windows Toast（`winrt-toast`，纯 Go COM）
+- Windows Toast（本地 fork 的 `winrt-toast`，纯 Go COM）
+- Toast `Tag`/`Group`：默认 `group=topic`、`tag=消息 id`，重复消息替换；`message_delete` / `message_clear` 定向删除
 - 点击动作：自定义 URI scheme + pending 文件 + 短命实例（copy/open/http/run）
 - 托盘、暂停、开机自启、日志轮转
 
@@ -58,6 +59,9 @@ WSL 里可以直接运行 `/mnt/c/.../ntfy-notifier.exe` 验证 Windows Toast。
 - 首次启动不回放历史；之后按 `lastSeen` 续传。
 - 断线补发只通知 `max_message_age`（默认 `5m`）以内的消息；更早的只推进游标、不弹 Toast。设为 `0` 关闭该过滤。
 - 重启后不会重复上一条通知：最后一条消息的 id 记在 `state.json`，启动时预热去重表。
+- Toast 默认 `group=topic`、`tag=消息 id`；脚本可返回 `tag` / `group` 覆盖。相同 tag/group 的通知会替换旧通知。
+- ntfy 的 `message_delete` / `message_clear` 会从 Windows 通知中心删除对应通知；脚本自定义 `tag`/`group` 时，删除仍按默认键匹配，需要脚本保持默认键。
+- tag/group 超过 16 字符时会取 SHA-256 前缀，兼容旧版 Windows 10 的长度限制。
 - `max_per_min` 在 `[[topic]]` 下可覆盖全局；设为 `0` 表示不限流（验证码 topic 建议如此）。
 - 脚本返回 `nil` 表示吞掉通知；返回 table 即通知描述，字段见 `docs/PLAN_Init.md` §8.4。
 - 点击动作的 payload 落在 `%LOCALAPPDATA%\ntfy-notifier\pending`，TTL 默认 10 分钟。

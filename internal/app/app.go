@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"os"
@@ -196,13 +198,15 @@ func (a *App) Start(parent context.Context) error {
 	}
 
 	sub, err := subscribe.New(subscribe.Options{
-		Server:    a.cfg.Server,
-		Topics:    topics,
-		State:     a.store,
-		Logger:    a.log,
-		OnMessage: a.router.Dispatch,
-		OnStatus:  a.onStatus,
-		MaxAge:    a.cfg.Notify.MaxMessageAge.Std(),
+		Server:          a.cfg.Server,
+		Topics:          topics,
+		State:           a.store,
+		Logger:          a.log,
+		OnMessage:       a.router.Dispatch,
+		OnMessageDelete: a.dismissMessage,
+		OnMessageClear:  a.dismissTopic,
+		OnStatus:        a.onStatus,
+		MaxAge:          a.cfg.Notify.MaxMessageAge.Std(),
 		OnStale: func(m model.Message, age time.Duration) {
 			a.stats.Stale.Add(1)
 			a.log.Debug("stale message dropped",
@@ -323,6 +327,24 @@ func (a *App) process(m model.Message) {
 	a.addRecent(fmt.Sprintf("%s: %s", m.Topic, n.Title))
 }
 
+func (a *App) dismissMessage(m model.Message) {
+	if m.Topic == "" || m.ID == "" {
+		return
+	}
+	if err := a.notifier.Remove(notificationKey(m.ID), notificationKey(m.Topic)); err != nil {
+		a.log.Debug("toast remove failed", "topic", m.Topic, "id", m.ID, "err", err)
+	}
+}
+
+func (a *App) dismissTopic(m model.Message) {
+	if m.Topic == "" {
+		return
+	}
+	if err := a.notifier.RemoveGroup(notificationKey(m.Topic)); err != nil {
+		a.log.Debug("toast group remove failed", "topic", m.Topic, "err", err)
+	}
+}
+
 func (a *App) defaultSpec(m model.Message) *model.Spec {
 	title := m.Title
 	if strings.TrimSpace(title) == "" {
@@ -394,6 +416,17 @@ func (a *App) normalizeSpec(spec *model.Spec, m model.Message) {
 	if spec.Click != "" && a.exec.Validate(model.Action{Type: model.ActionOpen, URL: spec.Click}) != nil {
 		spec.Click = ""
 	}
+	if spec.Tag == "" {
+		spec.Tag = m.ID
+	}
+	if spec.Tag == "" {
+		spec.Tag = "message"
+	}
+	if spec.Group == "" {
+		spec.Group = m.Topic
+	}
+	spec.Tag = notificationKey(spec.Tag)
+	spec.Group = notificationKey(spec.Group)
 	spec.Title = strings.ReplaceAll(spec.Title, "]]>", "]] >")
 	spec.Body = strings.ReplaceAll(spec.Body, "]]>", "]] >")
 	spec.Title = truncateRunes(spec.Title, 120)
@@ -408,6 +441,8 @@ func (a *App) buildNotification(spec *model.Spec) *model.Notification {
 		Sound:    spec.Sound,
 		Duration: spec.Duration,
 		Icon:     icon,
+		Tag:      spec.Tag,
+		Group:    spec.Group,
 	}
 
 	onClickLaunched := false
@@ -598,8 +633,33 @@ func (a *App) TestToast() error {
 		Duration: "short",
 		Icon:     a.pickIcon(""),
 		Launch:   activate.URI(a.cfg.App.Scheme, id),
+		Tag:      "test-toast",
+		Group:    "ntfy-test",
 	}
 	return a.notifier.Notify(a.ctx, n)
+}
+
+// notificationKey keeps Toast tags and groups within the 16-character limit
+// used by older Windows 10 builds. Short ASCII keys stay readable; everything
+// else is reduced to a stable 16-character SHA-256 prefix.
+func notificationKey(s string) string {
+	if s == "" {
+		return "default"
+	}
+	if len(s) <= 16 && isSafeNotificationKey(s) {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
+}
+
+func isSafeNotificationKey(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func truncateRunes(s string, limit int) string {

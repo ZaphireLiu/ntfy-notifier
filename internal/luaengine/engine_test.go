@@ -51,6 +51,8 @@ function on_message(m)
     title = "验证码 " .. d.vcode,
     body = d.name,
     priority = 4,
+    tag = "sms-code",
+    group = "sms",
     on_click = { copy = d.vcode, sensitive = true },
     buttons = { { label = "复制", copy = d.vcode } },
   }
@@ -78,6 +80,9 @@ end
 	}
 	if len(spec.Buttons) != 1 || spec.Buttons[0].Label != "复制" {
 		t.Fatalf("buttons = %+v", spec.Buttons)
+	}
+	if spec.Tag != "sms-code" || spec.Group != "sms" {
+		t.Fatalf("tag/group = %q/%q", spec.Tag, spec.Group)
 	}
 
 	// A non-JSON message is swallowed by this script.

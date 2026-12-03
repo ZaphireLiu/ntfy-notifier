@@ -12,7 +12,8 @@
 - M2 基本完成：Lua 沙箱、超时、热重载、`on_click` / `buttons`、动作执行器（copy/open/http/run）。
 - 多 topic 403 降级已实现：组内某个 topic 无权限时自动拆成按 topic 独立连接，健康 topic 不受影响；状态按可用 topic 聚合。
 - `config.toml` 热重载已实现：监听配置文件变化，校验通过后重启内部运行时；解析失败保留旧配置，托盘也可手动「重载配置」。
-- 未完成：Toast `Tag/Group`、安装包。
+- Toast `Tag/Group` 与定向删除已实现：默认 `group=topic`、`tag=消息 id`，`message_delete` / `message_clear` 调用 Windows History 删除。
+- 未完成：安装包。
 - 待真机确认：点击真实 Toast 时 protocol 激活是否按预期触发（用 `--test-toast` 验证）。
 
 ## 1. 项目目标
@@ -91,6 +92,7 @@ internal/tray/                  # 托盘菜单与状态
 internal/logx/                  # slog、轮转、脱敏、内存环形缓冲
 scripts/                        # 示例脚本（sms.lua 等）
 assets/                         # 图标资源
+third_party/winrt-toast/        # 本地 fork（Tag/Group/History）
 docs/                           # 文档
 ```
 
@@ -218,7 +220,7 @@ HKCU\Software\Classes\ntfy-notifier\shell\open\command
 | `open` | 标记连接成功，记录 topics，重置退避 |
 | `message` | 进入 router |
 | `keepalive` | 刷新 watchdog，忽略 |
-| `message_delete` / `message_clear` | v1 只记日志（未来配合 Toast Tag/Group 做定向删除） |
+| `message_delete` / `message_clear` | 调用 Toast History 删除对应 tag/group 的通知 |
 | `poll_request` | 忽略 |
 
 ### 7.5 轮询降级
@@ -302,6 +304,10 @@ end
 | `click` | string | `m.click` | 整条通知打开 URL（http/https） |
 | `on_click` | table | 无 | 整条通知执行动作；与 `click` 同时存在时优先生效，`click` 自动降级为一个「打开链接」按钮 |
 | `buttons` | table | 无 | 最多 5 个，元素为 `{label=..., ...action}` |
+| `tag` | string | `m.id` | Toast tag；相同 tag/group 会替换旧通知，超过 16 字符时取哈希 |
+| `group` | string | `m.topic` | Toast group；`message_clear` 按 group 删除 |
+
+`message_delete` / `message_clear` 使用默认键（`m.id` / `m.topic`）。脚本修改 `tag`/`group` 后，需要自行保证删除事件仍能映射到相同键。
 
 动作表与 §6.3 一致，例如：
 
@@ -405,7 +411,7 @@ end
 
 - Toast 正文大约 4 行后折叠，长消息靠点击复制全文（脚本或默认动作）。
 - 不做 Markdown 渲染；代码围栏标记只做简单去除。
-- 同一通知的 `tag/group` 去重、替换暂不支持（`winrt-toast` 未暴露），需要时 fork 补。
+- 已通过本地 fork 的 `winrt-toast` 接入 `tag/group`：相同 tag/group 的通知会替换；`message_delete` / `message_clear` 会调用 History 定向删除。
 
 ## 10. 配置
 
@@ -569,9 +575,9 @@ M0.5 必须最先验证，因为 protocol 激活与剪贴板只能在真实 Wind
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| `winrt-toast` 较新、采用率低 | Toast 异常/API 变更 | 包在 `Notifier` 接口后；必要时 fork（补 Tag/Group/Scenario） |
+| `winrt-toast` 较新、采用率低 | Toast 异常/API 变更 | 包在 `Notifier` 接口后；已本地 fork 补 Tag/Group/History，必要时继续补 Scenario |
 | protocol 激活在个别版本不触发 | 点击复制失效 | M0.5 真机验证；失败则升级 COM 激活服务器，或退化为仅按钮 |
-| 通知中心残留 | 点击后仍显示 | fork 补 `Tag/Group` + `History.Remove`；或 `History.Clear`（慎用） |
+| 通知中心残留 | 点击后仍显示 | 已补 `Tag/Group` + `History.Remove`；点击即删除仍依赖后续激活链路改造 |
 | 专注助手/通知关闭 | 用户收不到 | 文档说明；v1 不尝试绕过；priority 5 未来可加 urgent |
 | 剪贴板被占用 | 复制失败 | 重试 + 日志；失败时可选弹一条提示 |
 | ntfy 缓存时间短 | 长时间离线丢消息 | 文档说明；`since` 尽力续传，不承诺 |

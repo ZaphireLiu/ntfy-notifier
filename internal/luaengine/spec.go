@@ -19,6 +19,8 @@ func specFromTable(t *lua.LTable) *model.Spec {
 		Duration: strings.ToLower(luaString(t, "duration")),
 		Icon:     luaString(t, "icon"),
 		Click:    luaString(t, "click"),
+		Tag:      luaString(t, "tag"),
+		Group:    luaString(t, "group"),
 	}
 	if a := luaTable(t, "on_click"); a != nil {
 		if act, err := actionFromTable(a); err == nil {

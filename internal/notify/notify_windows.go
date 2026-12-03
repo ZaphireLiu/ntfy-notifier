@@ -38,6 +38,8 @@ func (w *windowsNotifier) Notify(_ context.Context, n model.Notification) error 
 		ActivationArguments: n.Launch,
 		Audio:               audioFor(n.Sound),
 		Duration:            durationFor(n.Duration),
+		Tag:                 n.Tag,
+		Group:               n.Group,
 	}
 	for _, a := range n.Actions {
 		tn.Actions = append(tn.Actions, toast.Action{Label: a.Label, Arguments: a.Launch})
@@ -50,6 +52,18 @@ func (w *windowsNotifier) Notify(_ context.Context, n model.Notification) error 
 		return err
 	}
 	return nil
+}
+
+func (w *windowsNotifier) Remove(tag, group string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return toast.Remove(tag, group, w.appID)
+}
+
+func (w *windowsNotifier) RemoveGroup(group string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return toast.RemoveGroup(group, w.appID)
 }
 
 func (w *windowsNotifier) Close() error { return nil }
