@@ -78,6 +78,28 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	if log == nil {
 		log = slog.Default()
 	}
+	st, err := store.Open(paths.StateFile())
+	if err != nil {
+		log.Warn("state load failed, starting empty", "err", err)
+	}
+	return newApp(cfgPath, log, st)
+}
+
+// NewForTest builds an App that reads state but never writes it. The one-shot
+// --test-* commands use it so they can run while the tray instance owns
+// state.json.
+func NewForTest(cfgPath string, log *slog.Logger) (*App, error) {
+	if log == nil {
+		log = slog.Default()
+	}
+	st, err := store.OpenReadOnly(paths.StateFile())
+	if err != nil {
+		log.Warn("state load failed, starting empty", "err", err)
+	}
+	return newApp(cfgPath, log, st)
+}
+
+func newApp(cfgPath string, log *slog.Logger, st *store.Store) (*App, error) {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
@@ -97,10 +119,6 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 		cfg.Server.TLSCA = filepath.Join(cfgDir, cfg.Server.TLSCA)
 	}
 
-	st, err := store.Open(paths.StateFile())
-	if err != nil {
-		log.Warn("state load failed, starting empty", "err", err)
-	}
 	pending, err := activate.NewPending(paths.PendingDir(), cfg.Actions.PendingTTL.Std(), log)
 	if err != nil {
 		return nil, fmt.Errorf("pending dir: %w", err)

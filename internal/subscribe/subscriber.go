@@ -16,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ZaphireLiu/ntfy-notifier/internal/config"
@@ -163,6 +164,15 @@ func (s *Subscriber) runStream(ctx context.Context) {
 			s.status(StatusStopped, nil)
 			return
 		}
+		if isForbidden(err) && len(s.opts.Topics) > 1 {
+			// ntfy returns 403 for the whole multi-topic stream when the token
+			// lacks access to just one topic. Split the group so the healthy
+			// topics keep working.
+			s.log.Warn("multi-topic stream forbidden, falling back to per-topic connections",
+				"topics", s.opts.Topics, "err", err)
+			s.runPerTopic(ctx, s.sinceString(false))
+			return
+		}
 		if connected {
 			backoff = time.Second
 		}
@@ -269,6 +279,12 @@ func (s *Subscriber) runPoll(ctx context.Context) {
 				s.status(StatusStopped, nil)
 				return
 			}
+			if isForbidden(err) && len(s.opts.Topics) > 1 {
+				s.log.Warn("multi-topic poll forbidden, falling back to per-topic connections",
+					"topics", s.opts.Topics, "err", err)
+				s.runPerTopic(ctx, since)
+				return
+			}
 			if isAuthError(err) {
 				s.status(StatusUnauthorized, err)
 			} else {
@@ -299,6 +315,118 @@ func (s *Subscriber) runPoll(ctx context.Context) {
 			s.status(StatusStopped, nil)
 			return
 		}
+	}
+}
+
+// runPerTopic switches to one connection per topic after a multi-topic request
+// is rejected with 403. The since cursor from the group request is carried over
+// for topics that have no stored lastSeen yet. It blocks until ctx is
+// cancelled.
+func (s *Subscriber) runPerTopic(ctx context.Context, since string) {
+	agg := newStatusAggregator(s.opts.Topics, s.status)
+	var wg sync.WaitGroup
+	for _, topic := range s.opts.Topics {
+		wg.Add(1)
+		go func(topic string) {
+			defer wg.Done()
+			childOpts := s.opts
+			childOpts.Topics = []string{topic}
+			if since != "" {
+				childOpts.Server.InitialSince = since
+			}
+			childOpts.OnStatus = func(st Status, err error) {
+				agg.set(topic, st, err)
+			}
+			child := &Subscriber{opts: childOpts, client: s.client, log: s.log}
+			child.Run(ctx)
+		}(topic)
+	}
+	wg.Wait()
+	s.status(StatusStopped, nil)
+}
+
+type topicStatus struct {
+	status Status
+	err    error
+}
+
+type statusAggregator struct {
+	mu      sync.Mutex
+	order   []string
+	topics  map[string]topicStatus
+	last    Status
+	lastErr string
+	has     bool
+	emit    func(Status, error)
+}
+
+func newStatusAggregator(topics []string, emit func(Status, error)) *statusAggregator {
+	a := &statusAggregator{
+		order:  append([]string(nil), topics...),
+		topics: make(map[string]topicStatus, len(topics)),
+		emit:   emit,
+	}
+	for _, topic := range topics {
+		a.topics[topic] = topicStatus{status: StatusConnecting}
+	}
+	return a
+}
+
+func (a *statusAggregator) set(topic string, st Status, err error) {
+	a.mu.Lock()
+	a.topics[topic] = topicStatus{status: st, err: err}
+	agg, aggErr := a.combineLocked()
+	aggErrText := ""
+	if aggErr != nil {
+		aggErrText = aggErr.Error()
+	}
+	changed := !a.has || agg != a.last || aggErrText != a.lastErr
+	a.last, a.lastErr, a.has = agg, aggErrText, true
+	a.mu.Unlock()
+	if changed {
+		a.emit(agg, aggErr)
+	}
+}
+
+// combineLocked prefers the most useful state for a partially working group:
+// any connected topic means the service is usable, while authorization and
+// transport failures only surface when nothing else is connected.
+func (a *statusAggregator) combineLocked() (Status, error) {
+	var connected, connecting, unauthorized, failed bool
+	var authErr, firstErr error
+	for _, topic := range a.order {
+		ts := a.topics[topic]
+		switch ts.status {
+		case StatusConnected:
+			connected = true
+		case StatusConnecting:
+			connecting = true
+		case StatusUnauthorized:
+			unauthorized = true
+			if authErr == nil {
+				authErr = ts.err
+			}
+		case StatusError:
+			failed = true
+			if firstErr == nil {
+				firstErr = ts.err
+			}
+		}
+	}
+	switch {
+	case connected:
+		if unauthorized {
+			return StatusConnected, authErr
+		}
+		return StatusConnected, nil
+	case connecting:
+		return StatusConnecting, nil
+	case unauthorized:
+		return StatusUnauthorized, authErr
+	case failed:
+		return StatusError, firstErr
+	default:
+		return StatusStopped, nil
 	}
 }
 
@@ -456,6 +584,11 @@ func isAuthError(err error) bool {
 		return he.StatusCode == http.StatusUnauthorized || he.StatusCode == http.StatusForbidden
 	}
 	return false
+}
+
+func isForbidden(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && he.StatusCode == http.StatusForbidden
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

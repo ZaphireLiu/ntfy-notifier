@@ -18,6 +18,7 @@ type Actions struct {
 	Pause        func(time.Duration)
 	Resume       func()
 	Reload       func()
+	ReloadConfig func()
 	OpenConfig   func()
 	OpenScripts  func()
 	OpenLogs     func()

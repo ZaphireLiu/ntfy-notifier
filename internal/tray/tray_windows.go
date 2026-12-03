@@ -22,6 +22,7 @@ type Actions struct {
 	Pause        func(time.Duration)
 	Resume       func()
 	Reload       func()
+	ReloadConfig func()
 	OpenConfig   func()
 	OpenScripts  func()
 	OpenLogs     func()
@@ -53,6 +54,7 @@ func Run(ctx context.Context, p Provider, a Actions, icon []byte) {
 		resume := systray.AddMenuItem("恢复通知", "")
 		systray.AddSeparator()
 
+		reloadConfig := systray.AddMenuItem("重载配置", "")
 		reload := systray.AddMenuItem("重载脚本", "")
 		openConfig := systray.AddMenuItem("打开配置目录", "")
 		openScripts := systray.AddMenuItem("打开脚本目录", "")
@@ -96,6 +98,11 @@ func Run(ctx context.Context, p Provider, a Actions, icon []byte) {
 		on(resume, func() {
 			if a.Resume != nil {
 				a.Resume()
+			}
+		})
+		on(reloadConfig, func() {
+			if a.ReloadConfig != nil {
+				a.ReloadConfig()
 			}
 		})
 		on(reload, func() {

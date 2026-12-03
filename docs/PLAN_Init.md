@@ -5,12 +5,14 @@
 - 目标平台：Windows 10/11（amd64 优先，arm64 顺带支持）
 - 开发环境：WSL2（Linux）交叉编译，真机验证 Toast 与点击激活
 
-## 0. 实施进度（2026-11-26）
+## 0. 实施进度（2026-12-03）
 
 - M0 / M0.5 已实现并在 Windows 真机验证：AUMID 注册、Toast 发送、URI scheme 注册、模拟激活后剪贴板写入、`--unregister` 清理。
 - M1 基本完成：多 topic、流式订阅、重连、`since` 续传、去重、state、托盘常驻、暂停。
 - M2 基本完成：Lua 沙箱、超时、热重载、`on_click` / `buttons`、动作执行器（copy/open/http/run）。
-- 未完成：`config.toml` 热重载、多 topic 403 降级、Toast `Tag/Group`、安装包、CI。
+- 多 topic 403 降级已实现：组内某个 topic 无权限时自动拆成按 topic 独立连接，健康 topic 不受影响；状态按可用 topic 聚合。
+- `config.toml` 热重载已实现：监听配置文件变化，校验通过后重启内部运行时；解析失败保留旧配置，托盘也可手动「重载配置」。
+- 未完成：Toast `Tag/Group`、安装包。
 - 待真机确认：点击真实 Toast 时 protocol 激活是否按预期触发（用 `--test-toast` 验证）。
 
 ## 1. 项目目标
@@ -481,7 +483,8 @@ name = "agent"
   - 状态：已连接 / 重连中 / 已暂停 / 脚本错误
   - 暂停 15 分钟 / 1 小时 / 直到明天
   - 立即重连
-  - 重载配置与脚本
+  - 重载配置
+  - 重载脚本
   - 打开配置 / 脚本目录 / 日志目录
   - 最近事件（最近 10 条，子菜单）
   - 开机自启（勾选，写 HKCU Run）
@@ -513,7 +516,7 @@ name = "agent"
 集成测试：
 
 - `docker compose` 起本地 ntfy，发布脚本覆盖多 topic、JSON 正文、重连。
-- `--test-message <json>` 把一条消息喂进完整管线（不联网），便于脚本调试。
+- `--test-message <file>` 把 JSON 消息文件喂进完整管线（不联网），便于脚本调试。
 - `--once` 之类的一次性运行模式，方便 CI。
 
 Windows 手工清单：

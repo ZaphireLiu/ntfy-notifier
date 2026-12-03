@@ -120,6 +120,189 @@ func TestStreamReceivesMessages(t *testing.T) {
 	}
 }
 
+func TestForbiddenGroupFallsBackToPerTopic(t *testing.T) {
+	var mu sync.Mutex
+	paths := map[string]int{}
+	badHit := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/sms,bad/json":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/bad/json":
+			select {
+			case badHit <- struct{}{}:
+			default:
+			}
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/sms/json":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			fmt.Fprintln(w, `{"id":"a1","time":100,"event":"open","topic":"sms"}`)
+			fmt.Fprintln(w, `{"id":"m1","time":101,"event":"message","topic":"sms","message":"hello","priority":4}`)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+
+	state := &fakeState{seen: map[string]int64{}}
+	msgs := make(chan model.Message, 4)
+	connected := make(chan struct{}, 1)
+	sub, err := New(Options{
+		Server:    config.Server{BaseURL: srv.URL, Mode: "stream"},
+		Topics:    []string{"sms", "bad"},
+		State:     state,
+		Logger:    logx.Nop(),
+		OnMessage: func(m model.Message) { msgs <- m },
+		OnStatus: func(st Status, _ error) {
+			if st == StatusConnected {
+				select {
+				case connected <- struct{}{}:
+				default:
+				}
+			}
+		},
+		Watchdog: 2 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case m := <-msgs:
+		if m.Message != "hello" || m.Priority != 4 {
+			t.Fatalf("unexpected message: %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for message after fallback")
+	}
+	select {
+	case <-connected:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fallback never reported a connected topic")
+	}
+	select {
+	case <-badHit:
+	case <-time.After(5 * time.Second):
+		t.Fatal("bad topic did not get a dedicated connection")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("subscriber did not stop")
+	}
+	srv.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/sms,bad/json", "/sms/json", "/bad/json"} {
+		if paths[path] == 0 {
+			t.Errorf("path %s was not requested", path)
+		}
+	}
+	if got := paths["/sms,bad/json"]; got != 1 {
+		t.Errorf("group path requested %d times, want 1", got)
+	}
+
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if got := state.seen["sms"]; got != 101 {
+		t.Fatalf("lastSeen = %d, want 101", got)
+	}
+}
+
+func TestForbiddenGroupPollFallsBackToPerTopic(t *testing.T) {
+	var mu sync.Mutex
+	paths := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths[r.URL.Path]++
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/sms,bad/json", "/bad/json":
+			http.Error(w, "forbidden", http.StatusForbidden)
+		case "/sms/json":
+			fmt.Fprintln(w, `{"id":"m1","time":200,"event":"message","topic":"sms","message":"hello"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	msgs := make(chan model.Message, 2)
+	sub, err := New(Options{
+		Server:    config.Server{BaseURL: srv.URL, Mode: "poll", PollInterval: config.Duration(time.Hour)},
+		Topics:    []string{"sms", "bad"},
+		Logger:    logx.Nop(),
+		OnMessage: func(m model.Message) { msgs <- m },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case m := <-msgs:
+		if m.Message != "hello" {
+			t.Fatalf("unexpected message: %+v", m)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for poll fallback message")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("subscriber did not stop")
+	}
+	srv.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if paths["/sms,bad/json"] == 0 || paths["/sms/json"] == 0 {
+		t.Fatalf("expected group and per-topic polls, got %+v", paths)
+	}
+}
+
+func TestStatusAggregatorClearsStaleError(t *testing.T) {
+	var status Status
+	var statusErr error
+	agg := newStatusAggregator([]string{"good", "bad"}, func(st Status, err error) {
+		status, statusErr = st, err
+	})
+	forbidden := &HTTPError{StatusCode: http.StatusForbidden}
+
+	agg.set("bad", StatusUnauthorized, forbidden)
+	agg.set("good", StatusConnected, nil)
+	if status != StatusConnected || statusErr == nil {
+		t.Fatalf("partial state = %v / %v, want connected with error", status, statusErr)
+	}
+
+	agg.set("bad", StatusConnected, nil)
+	if status != StatusConnected || statusErr != nil {
+		t.Fatalf("recovered state = %v / %v, want connected without error", status, statusErr)
+	}
+}
+
 func TestStaleMessageDroppedButCursorAdvanced(t *testing.T) {
 	oldTime := time.Now().Add(-10 * time.Minute).Unix()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

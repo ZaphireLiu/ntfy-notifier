@@ -24,15 +24,28 @@ type Store struct {
 	path  string
 	state State
 	timer *time.Timer
+	// readOnly lets one-shot test commands read state without racing the tray
+	// instance that owns the file.
+	readOnly bool
 	// debounce is overridden in tests.
 	debounce time.Duration
 }
 
 // Open loads state.json, tolerating a missing or corrupt file.
 func Open(path string) (*Store, error) {
+	return open(path, false)
+}
+
+// OpenReadOnly loads state.json without ever writing it back.
+func OpenReadOnly(path string) (*Store, error) {
+	return open(path, true)
+}
+
+func open(path string, readOnly bool) (*Store, error) {
 	s := &Store{
 		path:     path,
 		debounce: 2 * time.Second,
+		readOnly: readOnly,
 		state: State{
 			V:        1,
 			LastSeen: map[string]int64{},
@@ -49,8 +62,11 @@ func Open(path string) (*Store, error) {
 		return s, err
 	}
 	if err := json.Unmarshal(data, &s.state); err != nil {
-		_ = os.Rename(path, path+".bak")
 		s.state = State{V: 1, LastSeen: map[string]int64{}, LastID: map[string]string{}, KV: map[string]map[string]any{}}
+		if readOnly {
+			return s, fmt.Errorf("state file corrupt: %w", err)
+		}
+		_ = os.Rename(path, path+".bak")
 		return s, fmt.Errorf("state file corrupt, moved to %s.bak: %w", path, err)
 	}
 	if s.state.LastSeen == nil {
@@ -145,7 +161,7 @@ func (s *Store) SetKV(topic string, kv map[string]any) {
 }
 
 func (s *Store) markDirtyLocked() {
-	if s.timer != nil {
+	if s.readOnly || s.timer != nil {
 		return
 	}
 	s.timer = time.AfterFunc(s.debounce, func() {
@@ -164,9 +180,13 @@ func (s *Store) Flush() error {
 		s.timer = nil
 	}
 	data, err := json.MarshalIndent(s.state, "", "  ")
+	readOnly := s.readOnly
 	s.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if readOnly {
+		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err

@@ -7,6 +7,8 @@
 M0 / M0.5 已在 Windows 真机验证（Toast、scheme、剪贴板、清理），M1 / M2 主体完成：
 
 - ntfy JSON 流订阅、token/basic 认证、重连、`since` 续传、去重
+- 多 topic 403 自动降级：某个 topic 无权限时拆成按 topic 独立连接，不影响其他 topic
+- `config.toml` 与 Lua 脚本热重载
 - 每 topic 一个 Lua VM、沙箱、200ms 超时、热重载
 - 默认映射与脚本自定义映射
 - Windows Toast（`winrt-toast`，纯 Go COM）
@@ -33,7 +35,8 @@ WSL 里可以直接运行 `/mnt/c/.../ntfy-notifier.exe` 验证 Windows Toast。
 2. 按需修改 `scripts/<topic>.lua`，文件名必须与 topic 一致。
 3. 运行 exe，托盘会出现图标；首次启动会注册 `ntfy-notifier://` 协议。
 4. 验证通知：`ntfy-notifier.exe --test-toast`。
-5. 卸载注册项：`ntfy-notifier.exe --unregister`。
+5. 调试脚本：准备一个 JSON 消息文件，运行 `ntfy-notifier.exe --test-message msg.json`。
+6. 卸载注册项：`ntfy-notifier.exe --unregister`。
 
 ## CLI
 
@@ -43,13 +46,15 @@ WSL 里可以直接运行 `/mnt/c/.../ntfy-notifier.exe` 验证 Windows Toast。
 | `--console` | 同时输出日志到 stderr |
 | `--debug` | 调试日志 |
 | `--test-toast` | 发一条测试 Toast 后退出 |
-| `--test-message <json>` | 把一条消息喂进完整管线后退出 |
-| `--unregister` | 删除 URI scheme 和开机自启项 |
+| `--test-message <file>` | 读取 JSON 消息文件，喂进完整管线后退出 |
+| `--unregister` | 删除 URI scheme、AUMID 和开机自启项 |
 | `--version` | 版本号 |
+
+`--test-message` 只接受文件路径，不接受内联 JSON。测试命令不会写入 `state.json`，可以与托盘实例同时运行。
 
 ## 配置要点
 
-- 脚本热重载；`config.toml` 修改后需要重启程序。
+- `config.toml` 与脚本均支持热重载；配置解析失败时保留当前实例，新配置启动失败会记录日志并可在托盘重试。
 - 首次启动不回放历史；之后按 `lastSeen` 续传。
 - 断线补发只通知 `max_message_age`（默认 `5m`）以内的消息；更早的只推进游标、不弹 Toast。设为 `0` 关闭该过滤。
 - 重启后不会重复上一条通知：最后一条消息的 id 记在 `state.json`，启动时预热去重表。

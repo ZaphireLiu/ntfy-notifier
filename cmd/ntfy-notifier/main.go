@@ -34,7 +34,7 @@ func main() {
 	console := flag.Bool("console", false, "also log to stderr")
 	debug := flag.Bool("debug", false, "enable debug logging")
 	testToast := flag.Bool("test-toast", false, "send a test toast and exit")
-	testMessage := flag.String("test-message", "", "process one JSON message file and exit")
+	testMessage := flag.String("test-message", "", "process one message from a JSON file and exit")
 	activateURI := flag.String("activate", "", "handle a toast activation URI (internal)")
 	unregister := flag.Bool("unregister", false, "remove URI scheme and autostart entries")
 	showVersion := flag.Bool("version", false, "print version and exit")
@@ -66,6 +66,30 @@ func main() {
 		return
 	}
 
+	if *testToast || *testMessage != "" {
+		// One-shot commands must work while the tray instance is running.
+		// NewForTest gives them a read-only view of state.json so they cannot
+		// clobber the owner's cursor or script KV.
+		a, err := app.NewForTest(*cfgPath, log)
+		if err != nil {
+			log.Error("startup failed", "err", err)
+			os.Exit(1)
+		}
+		registerScheme(a, exePath, log)
+		var runErr error
+		if *testToast {
+			runErr = a.TestToast()
+		} else {
+			runErr = runTestMessage(a, *testMessage)
+		}
+		a.Stop()
+		if runErr != nil {
+			log.Error("test failed", "err", runErr)
+			os.Exit(1)
+		}
+		return
+	}
+
 	lock, already, err := singleinstance.Acquire(`Local\ntfy-notifier`)
 	if err != nil {
 		log.Warn("single instance check failed", "err", err)
@@ -77,62 +101,41 @@ func main() {
 		defer lock.Release()
 	}
 
-	a, err := app.New(*cfgPath, log)
+	mgr, err := app.NewManager(*cfgPath, exePath, log)
 	if err != nil {
 		log.Error("startup failed", "err", err)
 		os.Exit(1)
 	}
 
-	if err := activate.RegisterScheme(a.Scheme(), exePath); err != nil {
-		log.Warn("could not register URI scheme; toast click actions will not work", "err", err)
-	}
-	if a.AutostartEnabled() || autostart.Enabled("") {
-		// Refresh the command line so a moved executable keeps working, even
-		// when autostart was toggled from the tray rather than the config.
-		if err := autostart.Set(true, exePath); err != nil {
-			log.Warn("could not enable autostart", "err", err)
-		}
-	}
-
-	if *testToast {
-		if err := a.TestToast(); err != nil {
-			log.Error("test toast failed", "err", err)
-			os.Exit(1)
-		}
-		a.Stop()
-		return
-	}
-	if *testMessage != "" {
-		if err := runTestMessage(a, *testMessage); err != nil {
-			log.Error("test message failed", "err", err)
-			os.Exit(1)
-		}
-		a.Stop()
-		return
-	}
-
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := a.Start(ctx); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		log.Error("start failed", "err", err)
 		os.Exit(1)
 	}
 
-	tray.Run(ctx, a, tray.Actions{
-		Pause:        a.Pause,
-		Resume:       a.Resume,
-		Reload:       a.ReloadScripts,
-		OpenConfig:   func() { openPath(a.ConfigDir(), log) },
-		OpenScripts:  func() { openPath(a.ScriptDir(), log) },
-		OpenLogs:     func() { openPath(a.LogDir(), log) },
+	tray.Run(ctx, mgr, tray.Actions{
+		Pause:        mgr.Pause,
+		Resume:       mgr.Resume,
+		Reload:       mgr.ReloadScripts,
+		ReloadConfig: func() { _ = mgr.ReloadConfig() },
+		OpenConfig:   func() { openPath(mgr.ConfigDir(), log) },
+		OpenScripts:  func() { openPath(mgr.ScriptDir(), log) },
+		OpenLogs:     func() { openPath(mgr.LogDir(), log) },
 		Autostart:    autostart.Enabled(exePath),
 		SetAutostart: func(v bool) error { return autostart.Set(v, exePath) },
 		Quit:         cancel,
 	}, trayIcon)
 
 	cancel()
-	a.Stop()
+	mgr.Stop()
 	log.Info("stopped")
+}
+
+func registerScheme(a *app.App, exePath string, log *slog.Logger) {
+	if err := activate.RegisterScheme(a.Scheme(), exePath); err != nil {
+		log.Warn("could not register URI scheme; toast click actions will not work", "err", err)
+	}
 }
 
 func runUnregister(cfgPath, exePath string, log *slog.Logger) {
