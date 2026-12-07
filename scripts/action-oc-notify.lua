@@ -6,7 +6,7 @@
 --  "title":"Permission · 修复登录流程","priority":4,"time":1796265895,"msg_id":"n6sbvnClsqOK"}
 
 local MILESTONE = {
-  idle       = "会话完成",
+  idle       = "本轮结束",
   permission = "等待审批",
   question   = "等待回答",
   fault      = "异常结束",
