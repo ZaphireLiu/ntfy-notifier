@@ -45,12 +45,12 @@ function on_message(m)
   if ts and ts > 0 then
     stamp = ntfy.format_time(ts, "01-02 15:04")
   end
-  local first = note.project
-  if present(first) and present(stamp) then
-    first = first .. " " .. stamp
-  end
-  if present(first) then table.insert(lines, first) end
   if present(note.session) then table.insert(lines, note.session) end
+  local project_line = note.project
+  if present(project_line) and present(stamp) then
+    project_line = project_line .. " " .. stamp
+  end
+  if present(project_line) then table.insert(lines, project_line) end
   if #lines == 0 then
     if present(note.title) then
       lines[1] = note.title
