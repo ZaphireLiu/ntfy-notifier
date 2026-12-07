@@ -41,7 +41,7 @@ timeout = "200ms"
 [[topic]]
 name        = "action-sms-vcode"
 max_per_min = 0                # 验证码不能丢，关掉限流
-max_message_age = "0s"         # 断线补发也不按年龄过滤
+max_message_age = "1m"         # 超过 1 分钟的验证码基本已失效，补发不必再弹
 
 [[topic]]
 name = "agent"
