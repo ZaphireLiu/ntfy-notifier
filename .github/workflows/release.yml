@@ -36,7 +36,7 @@ jobs:
             -o "$stage/ntfy-notifier.exe" ./cmd/ntfy-notifier
 
           cp config.example.toml README.md "$stage/"
-          cp scripts/action-sms-vcode.lua "$stage/scripts/"
+          cp scripts/example_*.lua "$stage/scripts/"
           cp assets/icon.png assets/icon.ico "$stage/assets/"
 
           cd build
