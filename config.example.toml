@@ -39,7 +39,7 @@ dir     = "scripts"
 timeout = "200ms"
 
 [[topic]]
-name        = "sms"
+name        = "action-sms-vcode"
 max_per_min = 0                # 验证码不能丢，关掉限流
 max_message_age = "0s"         # 断线补发也不按年龄过滤
 
