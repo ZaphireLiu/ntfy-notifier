@@ -206,8 +206,10 @@ HKCU\Software\Classes\ntfy-notifier\shell\open\command
 ### 7.3 重连与续传
 
 - 长连接不设总超时；用 `context` + 自定义 watchdog。
-- ntfy 默认 45s 一个 `keepalive`；90s 无任何字节则主动断开重连。
-- 退避：1s → 60s，指数 + 抖动；收到 `open` 事件立即重置。
+- ntfy 默认 45s 一个 `keepalive`；90s 无任何字节则主动断开重连（`server.watchdog` 可调）。
+- 拨号超时 8s（Windows 默认约 21s，会把短故障拖成几分钟）。
+- 退避：1s → 15s，指数 + 抖动；收到 `open` 事件立即重置。
+- 本机地址变化或系统从睡眠恢复时立刻断流重连，不等 watchdog。
 - 401/403：降频到 5 分钟一次，只提示一次（托盘状态 + 一条 Toast），避免被服务端 ban。
 - 重连时 `since` 取组内各 topic `lastSeen` 的最小值减 5s（Unix 时间戳）；没有任何 `lastSeen` 的 topic 不参与取最小值，全组都没有则不传 `since`。多 topic 下不用消息 ID，因为 `since=<id>` 的语义是单 topic 的。
 - 用 `(topic,id)` LRU 去重（容量 1000，TTL 10 分钟），覆盖重连补发的重复消息。

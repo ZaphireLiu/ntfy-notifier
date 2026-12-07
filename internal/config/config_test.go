@@ -174,3 +174,80 @@ func TestTopicLimit(t *testing.T) {
 		t.Fatal("explicit zero limit lost")
 	}
 }
+
+func TestWatchdogDefault(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Server.Watchdog.Std(); got != 90*time.Second {
+		t.Fatalf("watchdog default = %v", got)
+	}
+}
+
+func TestWatchdogOverride(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+watchdog = "75s"
+
+[[topic]]
+name = "sms"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Server.Watchdog.Std(); got != 75*time.Second {
+		t.Fatalf("watchdog = %v", got)
+	}
+}
+
+func TestTopicMaxMessageAge(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+max_message_age = "0s"
+
+[[topic]]
+name = "agent"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Topics[0].MaxMessageAge == nil || cfg.Topics[0].MaxMessageAge.Std() != 0 {
+		t.Fatalf("topic max_message_age = %v, want explicit 0", cfg.Topics[0].MaxMessageAge)
+	}
+	if cfg.Topics[1].MaxMessageAge != nil {
+		t.Fatalf("agent should inherit the global value, got %v", cfg.Topics[1].MaxMessageAge)
+	}
+}
+
+func TestNegativeTopicMaxMessageAgeRejected(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+max_message_age = "-1s"
+`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected negative topic max_message_age error")
+	}
+}

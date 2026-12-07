@@ -20,6 +20,7 @@ import (
 	"github.com/ZaphireLiu/ntfy-notifier/internal/config"
 	"github.com/ZaphireLiu/ntfy-notifier/internal/luaengine"
 	"github.com/ZaphireLiu/ntfy-notifier/internal/model"
+	"github.com/ZaphireLiu/ntfy-notifier/internal/netwatch"
 	"github.com/ZaphireLiu/ntfy-notifier/internal/notify"
 	"github.com/ZaphireLiu/ntfy-notifier/internal/paths"
 	"github.com/ZaphireLiu/ntfy-notifier/internal/router"
@@ -174,8 +175,12 @@ func (a *App) Start(parent context.Context) error {
 	a.ctx, a.cancel = context.WithCancel(parent)
 
 	topics := make([]string, 0, len(a.cfg.Topics))
+	maxAgeByTopic := make(map[string]time.Duration)
 	for _, t := range a.cfg.EnabledTopics() {
 		topics = append(topics, t.Name)
+		if t.MaxMessageAge != nil {
+			maxAgeByTopic[t.Name] = t.MaxMessageAge.Std()
+		}
 	}
 	dedupe := router.NewDeduper(1000, 10*time.Minute)
 	if a.store != nil {
@@ -206,10 +211,13 @@ func (a *App) Start(parent context.Context) error {
 		OnMessageDelete: a.dismissMessage,
 		OnMessageClear:  a.dismissTopic,
 		OnStatus:        a.onStatus,
+		Watchdog:        a.cfg.Server.Watchdog.Std(),
 		MaxAge:          a.cfg.Notify.MaxMessageAge.Std(),
+		MaxAgeByTopic:   maxAgeByTopic,
+		NetworkChange:   netwatch.Watch(a.ctx, netwatch.DefaultInterval),
 		OnStale: func(m model.Message, age time.Duration) {
 			a.stats.Stale.Add(1)
-			a.log.Debug("stale message dropped",
+			a.log.Info("stale message dropped",
 				"topic", m.Topic, "id", m.ID, "age", age.Truncate(time.Second))
 		},
 	})

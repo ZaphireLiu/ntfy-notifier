@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,5 +508,200 @@ func TestPollModeUsesTimestampOnFirstRun(t *testing.T) {
 	}
 	if since == "" {
 		t.Fatal("since is empty")
+	}
+}
+
+func TestHeartbeatTimeoutReconnectsQuietly(t *testing.T) {
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		fmt.Fprintln(w, `{"id":"o1","time":100,"event":"open","topic":"sms"}`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done() // never send data, so the watchdog has to fire
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var seen []Status
+	sub, err := New(Options{
+		Server:    config.Server{BaseURL: srv.URL, Mode: "stream"},
+		Topics:    []string{"sms"},
+		Logger:    logx.Nop(),
+		OnMessage: func(model.Message) {},
+		OnStatus: func(st Status, _ error) {
+			mu.Lock()
+			seen = append(seen, st)
+			mu.Unlock()
+		},
+		Watchdog: 80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	waitFor(t, &hits, 2, 5*time.Second)
+	cancel()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, st := range seen {
+		if st == StatusError {
+			t.Fatalf("watchdog reconnect reported an error status: %v", seen)
+		}
+	}
+}
+
+func TestNetworkChangeReconnects(t *testing.T) {
+	var hits atomic.Int64
+	first := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			first <- struct{}{}
+		}
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		fmt.Fprintln(w, `{"id":"o1","time":100,"event":"open","topic":"sms"}`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	change := make(chan struct{}, 1)
+	sub, err := New(Options{
+		Server:        config.Server{BaseURL: srv.URL, Mode: "stream"},
+		Topics:        []string{"sms"},
+		Logger:        logx.Nop(),
+		OnMessage:     func(model.Message) {},
+		Watchdog:      10 * time.Second,
+		NetworkChange: change,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first connection never happened")
+	}
+	change <- struct{}{}
+	waitFor(t, &hits, 2, 3*time.Second)
+	cancel()
+	<-done
+}
+
+func TestMaxAgeByTopic(t *testing.T) {
+	old := time.Now().Add(-10 * time.Minute).Unix()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		fmt.Fprintln(w, `{"id":"a1","time":100,"event":"open","topic":"sms,agent"}`)
+		fmt.Fprintf(w, `{"id":"s1","time":%d,"event":"message","topic":"sms","message":"code 1234"}`+"\n", old)
+		fmt.Fprintf(w, `{"id":"g1","time":%d,"event":"message","topic":"agent","message":"ping"}`+"\n", old)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	msgs := make(chan model.Message, 2)
+	stale := make(chan model.Message, 2)
+	sub, err := New(Options{
+		Server:        config.Server{BaseURL: srv.URL, Mode: "stream"},
+		Topics:        []string{"sms", "agent"},
+		Logger:        logx.Nop(),
+		OnMessage:     func(m model.Message) { msgs <- m },
+		OnStale:       func(m model.Message, _ time.Duration) { stale <- m },
+		MaxAge:        5 * time.Minute,
+		MaxAgeByTopic: map[string]time.Duration{"sms": 0},
+		Watchdog:      time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		sub.Run(ctx)
+		close(done)
+	}()
+
+	select {
+	case m := <-msgs:
+		if m.Topic != "sms" {
+			t.Fatalf("delivered topic = %q, want sms (max_message_age=0)", m.Topic)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the sms message")
+	}
+	select {
+	case m := <-stale:
+		if m.Topic != "agent" {
+			t.Fatalf("stale topic = %q, want agent", m.Topic)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for the stale agent message")
+	}
+	cancel()
+	<-done
+}
+
+func TestNextBackoff(t *testing.T) {
+	if got := nextBackoff(time.Second); got != 2*time.Second {
+		t.Fatalf("nextBackoff(1s) = %v", got)
+	}
+	if got := nextBackoff(maxBackoff); got != maxBackoff {
+		t.Fatalf("nextBackoff(max) = %v", got)
+	}
+}
+
+func TestSplitChangesFanOut(t *testing.T) {
+	src := make(chan struct{}, 1)
+	outs := splitChanges(context.Background(), src, 2)
+	src <- struct{}{}
+	for i, out := range outs {
+		select {
+		case <-out:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("consumer %d got no signal", i)
+		}
+	}
+}
+
+func TestSplitChangesClosesOutputs(t *testing.T) {
+	src := make(chan struct{})
+	outs := splitChanges(context.Background(), src, 2)
+	close(src)
+	for i, out := range outs {
+		select {
+		case _, ok := <-out:
+			if ok {
+				t.Fatalf("consumer %d got a signal, want close", i)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("consumer %d channel was not closed", i)
+		}
+	}
+}
+
+func waitFor(t *testing.T, counter *atomic.Int64, want int64, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for counter.Load() < want {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d connections, got %d", want, counter.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

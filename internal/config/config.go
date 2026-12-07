@@ -59,6 +59,9 @@ type Server struct {
 	Proxy              string   `toml:"proxy"`
 	InitialSince       string   `toml:"initial_since"`
 	PollInterval       Duration `toml:"poll_interval"`
+	// Watchdog reconnects a stream that has been silent for this long. ntfy
+	// sends a keepalive every 45s, so the default of 90s tolerates one loss.
+	Watchdog Duration `toml:"watchdog"`
 }
 
 type Notify struct {
@@ -88,6 +91,10 @@ type Topic struct {
 	Script    string `toml:"script"`
 	Enabled   *bool  `toml:"enabled"`
 	Title     string `toml:"title"`
+	// MaxMessageAge overrides notify.max_message_age for this topic. A zero
+	// duration disables the stale check, which is what verification-code
+	// topics want: a reconnect should deliver the code even if it is old.
+	MaxMessageAge *Duration `toml:"max_message_age"`
 }
 
 func (t Topic) IsEnabled() bool {
@@ -120,6 +127,7 @@ func Default() *Config {
 		Server: Server{
 			Mode:         "stream",
 			PollInterval: Duration(30 * time.Second),
+			Watchdog:     Duration(90 * time.Second),
 		},
 		Notify: Notify{
 			MaxPerMin:     10,
@@ -173,6 +181,9 @@ func (c *Config) normalize() {
 	}
 	if c.Server.PollInterval <= 0 {
 		c.Server.PollInterval = Duration(30 * time.Second)
+	}
+	if c.Server.Watchdog <= 0 {
+		c.Server.Watchdog = Duration(90 * time.Second)
 	}
 }
 
@@ -251,6 +262,9 @@ func (c *Config) Validate() error {
 		seen[lower] = t.Name
 		if t.MaxPerMin != nil && *t.MaxPerMin < 0 {
 			errs = append(errs, fmt.Errorf("topic %q max_per_min must be >= 0", t.Name))
+		}
+		if t.MaxMessageAge != nil && *t.MaxMessageAge < 0 {
+			errs = append(errs, fmt.Errorf("topic %q max_message_age must be >= 0", t.Name))
 		}
 		if t.IsEnabled() {
 			enabled++

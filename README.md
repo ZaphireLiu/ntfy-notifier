@@ -63,6 +63,8 @@ WSL 里可以直接运行 `/mnt/c/.../ntfy-notifier.exe` 验证 Windows Toast。
 - ntfy 的 `message_delete` / `message_clear` 会从 Windows 通知中心删除对应通知；脚本自定义 `tag`/`group` 时，删除仍按默认键匹配，需要脚本保持默认键。
 - tag/group 超过 16 字符时会取 SHA-256 前缀，兼容旧版 Windows 10 的长度限制。
 - `max_per_min` 在 `[[topic]]` 下可覆盖全局；设为 `0` 表示不限流（验证码 topic 建议如此）。
+- `max_message_age` 同样可在 `[[topic]]` 下覆盖；`0s` 表示该 topic 的断线补发不按年龄过滤（验证码 topic 建议如此）。
+- `server.watchdog` 控制心跳超时（默认 `90s`，即 ntfy 两个 keepalive 周期）；本机网络变化或系统从睡眠恢复时几秒内就会重连，不必等满 90s。
 - 脚本返回 `nil` 表示吞掉通知；返回 table 即通知描述，字段见 `docs/PLAN_Init.md` §8.4。
 - 点击动作的 payload 落在 `%LOCALAPPDATA%\ntfy-notifier\pending`，TTL 默认 10 分钟。
 - `run` 动作默认关闭，需要显式 `allow_run = true`。
