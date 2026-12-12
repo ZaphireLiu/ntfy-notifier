@@ -300,9 +300,11 @@ end
 | `title` | string | `[topic]` | Toast 标题 |
 | `body` | string | `m.message` | 正文，支持换行，超过 300 字截断 |
 | `priority` | number | `m.priority` | 1–5，映射声音/时长 |
-| `sound` | string | 按 priority | `default` / `mail` / `silent` |
-| `duration` | string | `short` | `short` / `long` |
-| `icon` | string | 全局图标 | 绝对路径 PNG |
+| `sound` | string | 按 priority | Toast 原生声音：`default` / `mail` / `silent` |
+| `alert_sound` | string | 继承配置 | 程序独立播放的声音：内置名 / `.wav` 路径（相对脚本目录）/ `[topic.alert_sounds]` 状态键 / `off` |
+| `duration` | string | 按 priority | `short` / `long`；priority ≥ 5 时默认 `long`，配置项可改默认值 |
+| `icon` | string | 全局图标 | 绝对或相对路径（脚本目录 → scripts → 配置目录） |
+| `icon_crop` | string | `circle` | `none` 关闭 `appLogoOverride` 的圆形裁切 |
 | `click` | string | `m.click` | 整条通知打开 URL（http/https） |
 | `on_click` | table | 无 | 整条通知执行动作；与 `click` 同时存在时优先生效，`click` 自动降级为一个「打开链接」按钮 |
 | `buttons` | table | 无 | 最多 5 个，元素为 `{label=..., ...action}` |
@@ -440,6 +442,8 @@ max_per_min     = 10           # 全局；0 表示不限
 quiet_hours     = ""           # 例如 "23:30-08:00"
 quiet_action    = "silent"     # silent | drop
 long_body_limit = 300
+# duration      = ""           # Toast 时长 short / long；留空按 priority 决定
+# alert_sound   = ""           # 声音提醒；配置后程序独立播放，可穿透系统免打扰
 
 [actions]
 allow_open       = ["http", "https"]
@@ -456,6 +460,18 @@ timeout = "200ms"
 name        = "sms"
 max_per_min = 0
 # script    = "scripts/sms.lua"   # 默认自动匹配
+# duration  = "long"              # 覆盖全局 Toast 时长
+# alert_sound = "mail"            # 覆盖全局；off 关闭
+
+[[topic]]
+name   = "opencode"
+script = "opencode.lua"
+
+# 状态键 → 声音；脚本返回 alert_sound = "done" 时播放对应声音
+[topic.alert_sounds]
+done    = "assets/opencode-done.wav"
+error   = "mail"
+waiting = "off"
 
 [[topic]]
 name = "agent"
@@ -532,7 +548,7 @@ Windows 手工清单：
 - AUMID 显示名与图标正确。
 - 点击「复制验证码」后剪贴板内容正确，Win+V 中不出现。
 - 点通知主体与点按钮都只启动一个短命进程，无窗口闪现。
-- 专注助手开启时通知被抑制（预期行为）。
+- 专注助手开启时通知被抑制（预期行为）；配置 `alert_sound` 后仍能听到提醒音，但横幅依旧被系统抑制。
 - 断网 2 分钟、睡眠唤醒后能续传。
 - 开机自启生效，卸载/`--unregister` 后注册表清理干净。
 
@@ -580,7 +596,7 @@ M0.5 必须最先验证，因为 protocol 激活与剪贴板只能在真实 Wind
 | `winrt-toast` 较新、采用率低 | Toast 异常/API 变更 | 包在 `Notifier` 接口后；已本地 fork 补 Tag/Group/History，必要时继续补 Scenario |
 | protocol 激活在个别版本不触发 | 点击复制失效 | M0.5 真机验证；失败则升级 COM 激活服务器，或退化为仅按钮 |
 | 通知中心残留 | 点击后仍显示 | 已补 `Tag/Group` + `History.Remove`；点击即删除仍依赖后续激活链路改造 |
-| 专注助手/通知关闭 | 用户收不到 | 文档说明；v1 不尝试绕过；priority 5 未来可加 urgent |
+| 专注助手/通知关闭 | 用户收不到 | 未配置 `alert_sound` 时文档说明、不绕过；配置后独立播放声音可穿透免打扰，横幅仍受系统控制 |
 | 剪贴板被占用 | 复制失败 | 重试 + 日志；失败时可选弹一条提示 |
 | ntfy 缓存时间短 | 长时间离线丢消息 | 文档说明；`since` 尽力续传，不承诺 |
 | gopher-lua 是 5.1 | 无 `utf8` 库、位运算差异 | 提供 `ntfy` 辅助函数；文档标注 |

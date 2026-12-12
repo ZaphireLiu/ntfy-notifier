@@ -70,6 +70,14 @@ type Notify struct {
 	QuietAction   string   `toml:"quiet_action"` // silent | drop
 	LongBodyLimit int      `toml:"long_body_limit"`
 	MaxMessageAge Duration `toml:"max_message_age"` // 0 disables the check
+	// Duration is the toast banner duration, "short" or "long". Empty follows
+	// the message priority (>= 5 uses long). Windows only offers these two
+	// values, roughly 7s and 25s.
+	Duration string `toml:"duration"`
+	// AlertSound is a sound played by the app itself, so it keeps working when
+	// Windows Focus Assist / Do Not Disturb silences toasts. Empty disables the
+	// feature and keeps the native toast sound.
+	AlertSound string `toml:"alert_sound"`
 }
 
 type Actions struct {
@@ -95,6 +103,16 @@ type Topic struct {
 	// duration disables the stale check, which is what verification-code
 	// topics want: a reconnect should deliver the code even if it is old.
 	MaxMessageAge *Duration `toml:"max_message_age"`
+	// Duration overrides notify.duration. nil inherits the global value; an
+	// empty string follows the message priority.
+	Duration *string `toml:"duration"`
+	// AlertSound overrides notify.alert_sound. nil inherits the global value;
+	// an empty string or "off" disables the alert for this topic.
+	AlertSound *string `toml:"alert_sound"`
+	// AlertSounds maps a state key returned by the Lua script to a sound. Keys
+	// are matched case-insensitively and must not collide with a built-in sound
+	// name or an "off" alias. Values accept the same forms as AlertSound.
+	AlertSounds map[string]string `toml:"alert_sounds"`
 }
 
 func (t Topic) IsEnabled() bool {
@@ -111,8 +129,9 @@ func (t Topic) ScriptPath(scriptsDir string) string {
 }
 
 var (
-	topicRe  = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
-	schemeRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	topicRe         = regexp.MustCompile(`^[-_A-Za-z0-9]{1,64}$`)
+	schemeRe        = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*$`)
+	alertSoundKeyRe = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 )
 
 // Default returns a Config pre-filled with defaults. Load decodes on top of it
@@ -162,6 +181,13 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: unknown keys: %s", path, strings.Join(keys, ", "))
 	}
 	cfg.normalize()
+	// Resolve relative asset paths against the config file even when the CLI
+	// passed a relative --config path.
+	cfgDir := filepath.Dir(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		cfgDir = filepath.Dir(abs)
+	}
+	cfg.resolveAlertSoundPaths(cfgDir)
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -173,11 +199,30 @@ func (c *Config) normalize() {
 	c.Server.Mode = strings.ToLower(strings.TrimSpace(c.Server.Mode))
 	c.App.Scheme = strings.ToLower(strings.TrimSpace(c.App.Scheme))
 	c.Notify.QuietAction = strings.ToLower(strings.TrimSpace(c.Notify.QuietAction))
+	c.Notify.Duration = strings.ToLower(strings.TrimSpace(c.Notify.Duration))
+	c.Notify.AlertSound = strings.TrimSpace(c.Notify.AlertSound)
 	for i := range c.Actions.AllowOpen {
 		c.Actions.AllowOpen[i] = strings.ToLower(strings.TrimSpace(c.Actions.AllowOpen[i]))
 	}
 	for i := range c.Actions.HTTPAllowHosts {
 		c.Actions.HTTPAllowHosts[i] = strings.ToLower(strings.TrimSpace(c.Actions.HTTPAllowHosts[i]))
+	}
+	for i := range c.Topics {
+		if c.Topics[i].Duration != nil {
+			v := strings.ToLower(strings.TrimSpace(*c.Topics[i].Duration))
+			c.Topics[i].Duration = &v
+		}
+		if c.Topics[i].AlertSound != nil {
+			v := strings.TrimSpace(*c.Topics[i].AlertSound)
+			c.Topics[i].AlertSound = &v
+		}
+		if len(c.Topics[i].AlertSounds) > 0 {
+			m := make(map[string]string, len(c.Topics[i].AlertSounds))
+			for k, v := range c.Topics[i].AlertSounds {
+				m[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
+			}
+			c.Topics[i].AlertSounds = m
+		}
 	}
 	if c.Server.PollInterval <= 0 {
 		c.Server.PollInterval = Duration(30 * time.Second)
@@ -235,6 +280,12 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("notify.quiet_hours: %w", err))
 		}
 	}
+	if !validAlertSound(c.Notify.AlertSound) {
+		errs = append(errs, fmt.Errorf("notify.alert_sound %q must be off, a known sound name, or a .wav path", c.Notify.AlertSound))
+	}
+	if !validDuration(c.Notify.Duration) {
+		errs = append(errs, fmt.Errorf("notify.duration %q must be short or long (empty follows priority)", c.Notify.Duration))
+	}
 
 	if c.Actions.PendingTTL <= 0 {
 		errs = append(errs, errors.New("actions.pending_ttl must be positive"))
@@ -265,6 +316,24 @@ func (c *Config) Validate() error {
 		}
 		if t.MaxMessageAge != nil && *t.MaxMessageAge < 0 {
 			errs = append(errs, fmt.Errorf("topic %q max_message_age must be >= 0", t.Name))
+		}
+		if t.Duration != nil && !validDuration(*t.Duration) {
+			errs = append(errs, fmt.Errorf("topic %q duration %q must be short or long (empty follows priority)", t.Name, *t.Duration))
+		}
+		if t.AlertSound != nil && !validAlertSound(*t.AlertSound) {
+			errs = append(errs, fmt.Errorf("topic %q alert_sound %q must be off, a known sound name, or a .wav path", t.Name, *t.AlertSound))
+		}
+		for key, sound := range t.AlertSounds {
+			if !alertSoundKeyRe.MatchString(key) {
+				errs = append(errs, fmt.Errorf("topic %q alert_sounds key %q must match [a-z0-9_-]{1,32}", t.Name, key))
+				continue
+			}
+			if validAlertSound(key) {
+				errs = append(errs, fmt.Errorf("topic %q alert_sounds key %q collides with a built-in sound name", t.Name, key))
+			}
+			if !validAlertSound(sound) {
+				errs = append(errs, fmt.Errorf("topic %q alert_sounds[%q] %q must be off, a known sound name, or a .wav path", t.Name, key, sound))
+			}
 		}
 		if t.IsEnabled() {
 			enabled++
@@ -297,4 +366,154 @@ func (c *Config) ResolveScriptsDir(configPath string) string {
 		return c.Scripts.Dir
 	}
 	return filepath.Join(filepath.Dir(configPath), c.Scripts.Dir)
+}
+
+// alertSoundNames are the built-in sounds the player knows how to resolve.
+// Keep this in sync with internal/notify/audio_windows.go.
+var alertSoundNames = func() map[string]bool {
+	m := map[string]bool{
+		"default":      true,
+		"notification": true,
+		"mail":         true,
+		"email":        true,
+		"reminder":     true,
+		"calendar":     true,
+		"sms":          true,
+		"message":      true,
+		"alarm":        true,
+	}
+	for i := 1; i <= 10; i++ {
+		m[fmt.Sprintf("alarm%d", i)] = true
+	}
+	return m
+}()
+
+// DurationForTopic returns the configured toast duration for a topic: the
+// topic override when set, otherwise notify.duration. An empty result means
+// the message priority picks between short and long.
+func (c *Config) DurationForTopic(topic string) string {
+	for i := range c.Topics {
+		if c.Topics[i].Name != topic {
+			continue
+		}
+		if c.Topics[i].Duration != nil {
+			return strings.TrimSpace(*c.Topics[i].Duration)
+		}
+		break
+	}
+	return strings.TrimSpace(c.Notify.Duration)
+}
+
+// AlertSoundForTopic returns the effective alert sound for a topic. An empty
+// result means the feature is disabled for that topic.
+func (c *Config) AlertSoundForTopic(topic string) string {
+	for i := range c.Topics {
+		if c.Topics[i].Name != topic {
+			continue
+		}
+		if c.Topics[i].AlertSound != nil {
+			if isAlertSoundOff(*c.Topics[i].AlertSound) {
+				return ""
+			}
+			return strings.TrimSpace(*c.Topics[i].AlertSound)
+		}
+		break
+	}
+	if isAlertSoundOff(c.Notify.AlertSound) {
+		return ""
+	}
+	return strings.TrimSpace(c.Notify.AlertSound)
+}
+
+// AlertSoundForKey resolves a state key returned by a topic script through its
+// alert_sounds table. Keys are case-insensitive.
+func (c *Config) AlertSoundForKey(topic, key string) (string, bool) {
+	key = strings.ToLower(strings.TrimSpace(key))
+	for i := range c.Topics {
+		if c.Topics[i].Name != topic {
+			continue
+		}
+		sound, ok := c.Topics[i].AlertSounds[key]
+		return sound, ok
+	}
+	return "", false
+}
+
+// IsAlertSoundOff reports whether s disables the app-played alert sound.
+func IsAlertSoundOff(s string) bool { return isAlertSoundOff(s) }
+
+// IsAlertSoundName reports whether s is a built-in sound name.
+func IsAlertSoundName(s string) bool {
+	_, ok := alertSoundNames[strings.ToLower(strings.TrimSpace(s))]
+	return ok
+}
+
+// IsAbsoluteSoundPath reports whether s is an absolute POSIX, Windows drive,
+// or UNC path. It is exported so the app can accept the same forms as config.
+func IsAbsoluteSoundPath(s string) bool { return isAbsoluteSoundPath(s) }
+
+func isAlertSoundOff(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "off", "none", "silent", "false":
+		return true
+	default:
+		return false
+	}
+}
+
+func validAlertSound(s string) bool {
+	s = strings.TrimSpace(s)
+	if isAlertSoundOff(s) {
+		return true
+	}
+	if alertSoundNames[strings.ToLower(s)] {
+		return true
+	}
+	return isAbsoluteSoundPath(s) && strings.EqualFold(filepath.Ext(s), ".wav")
+}
+
+// validDuration reports whether s is a toast duration Windows understands.
+// An empty string means "follow the message priority" and is allowed.
+func validDuration(s string) bool {
+	switch s {
+	case "", "short", "long":
+		return true
+	}
+	return false
+}
+
+// resolveAlertSoundPaths makes relative .wav paths in config relative to the
+// config file, matching app.icon. Names and "off" aliases are left untouched.
+func (c *Config) resolveAlertSoundPaths(dir string) {
+	c.Notify.AlertSound = resolveAlertSoundPath(dir, c.Notify.AlertSound)
+	for i := range c.Topics {
+		if c.Topics[i].AlertSound != nil {
+			v := resolveAlertSoundPath(dir, *c.Topics[i].AlertSound)
+			c.Topics[i].AlertSound = &v
+		}
+		for key, v := range c.Topics[i].AlertSounds {
+			c.Topics[i].AlertSounds[key] = resolveAlertSoundPath(dir, v)
+		}
+	}
+}
+
+func resolveAlertSoundPath(dir, s string) string {
+	s = strings.TrimSpace(s)
+	if isAlertSoundOff(s) || alertSoundNames[strings.ToLower(s)] || isAbsoluteSoundPath(s) {
+		return s
+	}
+	return filepath.Join(dir, s)
+}
+
+// isAbsoluteSoundPath accepts POSIX, Windows drive-letter and Windows UNC
+// paths so config validation behaves the same on the Linux CI and on Windows.
+func isAbsoluteSoundPath(s string) bool {
+	if filepath.IsAbs(s) {
+		return true
+	}
+	if len(s) >= 3 && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		c := s[0]
+		return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+	}
+	return strings.HasPrefix(s, `\\`)
 }

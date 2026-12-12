@@ -12,15 +12,17 @@ import (
 
 func specFromTable(t *lua.LTable) *model.Spec {
 	s := &model.Spec{
-		Title:    luaString(t, "title"),
-		Body:     luaString(t, "body"),
-		Priority: int(luaNumber(t, "priority")),
-		Sound:    strings.ToLower(luaString(t, "sound")),
-		Duration: strings.ToLower(luaString(t, "duration")),
-		Icon:     luaString(t, "icon"),
-		Click:    luaString(t, "click"),
-		Tag:      luaString(t, "tag"),
-		Group:    luaString(t, "group"),
+		Title:      luaString(t, "title"),
+		Body:       luaString(t, "body"),
+		Priority:   int(luaNumber(t, "priority")),
+		Sound:      strings.ToLower(luaString(t, "sound")),
+		AlertSound: strings.TrimSpace(luaString(t, "alert_sound")),
+		Duration:   strings.ToLower(luaString(t, "duration")),
+		Icon:       strings.TrimSpace(luaString(t, "icon")),
+		IconCrop:   strings.ToLower(strings.TrimSpace(luaString(t, "icon_crop"))),
+		Click:      luaString(t, "click"),
+		Tag:        luaString(t, "tag"),
+		Group:      luaString(t, "group"),
 	}
 	if a := luaTable(t, "on_click"); a != nil {
 		if act, err := actionFromTable(a); err == nil {

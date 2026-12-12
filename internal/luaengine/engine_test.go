@@ -184,3 +184,35 @@ func TestMissingScriptIsNotHandled(t *testing.T) {
 		t.Fatalf("handled=%v spec=%+v err=%v", handled, spec, err)
 	}
 }
+
+func TestAlertAndIconFields(t *testing.T) {
+	dir := t.TempDir()
+	writeScript(t, dir, "visual.lua", `
+function on_message(m)
+  return {
+    title = "t",
+    body = "b",
+    alert_sound = "Assets/Done.WAV",
+    icon = "assets/Done.PNG",
+    icon_crop = "NONE",
+  }
+end
+`)
+	eng := New([]config.Topic{{Name: "visual"}}, dir, 100*time.Millisecond, nil, logx.Nop())
+	defer eng.Close()
+
+	spec, handled, err := eng.Handle("visual", model.Message{Topic: "visual", Message: "x"})
+	if err != nil || !handled || spec == nil {
+		t.Fatalf("handled=%v spec=%+v err=%v", handled, spec, err)
+	}
+	// alert_sound and icon paths must keep their case; only icon_crop is lowered.
+	if spec.AlertSound != "Assets/Done.WAV" {
+		t.Fatalf("alert_sound = %q", spec.AlertSound)
+	}
+	if spec.Icon != "assets/Done.PNG" {
+		t.Fatalf("icon = %q", spec.Icon)
+	}
+	if spec.IconCrop != "none" {
+		t.Fatalf("icon_crop = %q", spec.IconCrop)
+	}
+}

@@ -26,6 +26,12 @@ quiet_hours     = ""           # 例如 "23:30-08:00"
 quiet_action    = "silent"     # silent | drop
 long_body_limit = 300
 max_message_age = "5m"         # 断线补发的旧消息不弹通知；0 = 不过滤
+# duration      = ""           # Toast 时长：short（约7秒）/ long（约25秒）；
+                               # 留空按 priority 决定（>=5 用 long）
+# alert_sound   = ""           # 声音提醒，默认关闭（尊重系统免打扰）。
+                               # 配置后由程序独立播放，可穿透专注助手/勿扰，
+                               # 但仍遵循 quiet_hours。可选 default / mail / reminder /
+                               # sms / alarm1-10，或 .wav 路径（相对配置文件目录）。
 
 [actions]
 allow_open       = ["http", "https"]
@@ -42,6 +48,16 @@ timeout = "200ms"
 name        = "action-sms-vcode"
 max_per_min = 0                # 验证码不能丢，关掉限流
 max_message_age = "1m"         # 超过 1 分钟的验证码基本已失效，补发不必再弹
+# duration    = "long"         # 覆盖全局 Toast 时长
+# alert_sound = "mail"         # 覆盖全局声音提醒；off 表示该 topic 关闭
 
 [[topic]]
 name = "agent"
+# alert_sound = 'C:\Sounds\agent-done.wav'  # .wav 路径
+
+# 多态通知：脚本返回 alert_sound = "done" 时，按状态选择声音。
+# 键大小写不敏感；值可以是内置名、.wav 路径（相对配置文件目录）或 off。
+# [topic.alert_sounds]
+# done    = "assets/agent-done.wav"
+# error   = "mail"
+# waiting = "off"

@@ -88,17 +88,19 @@ type Button struct {
 // Spec is what a Lua script returns: a complete toast description. A nil Spec
 // means "do not notify".
 type Spec struct {
-	Title    string
-	Body     string
-	Priority int
-	Sound    string // default | mail | silent
-	Duration string // short | long
-	Icon     string
-	Click    string // URL opened when the body is clicked
-	OnClick  *Action
-	Buttons  []Button
-	Tag      string // Toast tag; defaults to the message id
-	Group    string // Toast group; defaults to the topic
+	Title      string
+	Body       string
+	Priority   int
+	Sound      string // default | mail | silent
+	AlertSound string // built-in name, "off", or a .wav path
+	Duration   string // short | long
+	Icon       string
+	IconCrop   string // "" | "circle" | "none"
+	Click      string // URL opened when the body is clicked
+	OnClick    *Action
+	Buttons    []Button
+	Tag        string // Toast tag; defaults to the message id
+	Group      string // Toast group; defaults to the topic
 }
 
 // Notification is the platform-neutral toast payload handed to a Notifier.
@@ -108,6 +110,7 @@ type Notification struct {
 	Sound    string // default | mail | silent
 	Duration string // short | long
 	Icon     string
+	IconCrop string // "" | "circle" | "none"
 	Launch   string // protocol URI for body click, may be empty
 	Actions  []ToastAction
 	Tag      string // Windows ToastNotification.Tag

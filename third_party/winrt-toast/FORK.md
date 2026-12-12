@@ -9,9 +9,12 @@ This copy adds the pieces ntfy-notifier needs but upstream does not expose:
 - `Remove(tag, group, appID)`
 - `RemoveGroup(group, appID)`
 - `Clear(appID)`
+- `Notification.IconCrop` emits `hint-crop` on the `appLogoOverride` image
+  - `"none"` disables the Windows default circular crop; empty keeps it
 
 The history methods use `IToastNotificationManagerStatics2::History` and
-`IToastNotificationHistory`. No XML schema changes are involved: Windows
-exposes Tag/Group as `ToastNotification` properties, not toast XML attributes.
+`IToastNotificationHistory`. Tag/Group are not XML attributes: Windows exposes
+them as `ToastNotification` properties. `IconCrop` does change the toast XML,
+but only adds the standard `hint-crop` attribute.
 
 Keep this directory in sync with upstream when upgrading the dependency.

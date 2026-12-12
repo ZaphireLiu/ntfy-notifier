@@ -64,6 +64,24 @@ WSL 里可以直接运行 `/mnt/c/.../ntfy-notifier.exe` 验证 Windows Toast。
 - tag/group 超过 16 字符时会取 SHA-256 前缀，兼容旧版 Windows 10 的长度限制。
 - `max_per_min` 在 `[[topic]]` 下可覆盖全局；设为 `0` 表示不限流（验证码 topic 建议如此）。
 - `max_message_age` 同样可在 `[[topic]]` 下覆盖；`0s` 表示该 topic 的断线补发不按年龄过滤。验证码这类时效性强的 topic 建议设短一些（如 `1m`），更早的补发已经没用了。
+- `duration` 控制 Toast 横幅停留时长，Windows 只有 `short`（约 7 秒）/ `long`（约 25 秒）两档。不配置时按优先级决定：`priority >= 5` 用 `long`，其余 `short`；`[[topic]]` 下可覆盖，脚本返回的 `duration` 优先级最高。`short` 的具体秒数还会受 Windows「轻松使用 → 显示通知的时长」影响。
+- `alert_sound` 默认关闭，此时声音完全由 Windows Toast 决定，系统专注助手/勿扰会静音。配置后改为程序独立播放（`PlaySound`），**能穿透系统免打扰，但仍遵循 `quiet_hours`**；横幅行为不变。
+- `alert_sound` 可填 `default` / `mail` / `reminder` / `sms` / `alarm` / `alarm1`–`alarm10`，或 `.wav` 路径（相对路径按配置文件目录解析）；`[[topic]]` 下可覆盖全局，`off` 表示该 topic 关闭。配置后对应通知的 Toast 自身声音会被静音，避免免打扰关闭时响两遍。
+- 脚本可按消息返回 `alert_sound`：内置声音名、`.wav` 路径（相对路径按脚本目录 → `scripts.dir` → 配置目录解析），或 `[topic.alert_sounds]` 中定义的状态键；显式返回 `off` 会关闭程序播放并保留 Toast 原生声音。脚本返回 `sound = "silent"` 时优先级最高，Toast 与程序声音一起关闭。
+- `[topic.alert_sounds]` 用于把脚本状态映射到声音，适合“成功/失败/等待”这类多态通知：
+  ```toml
+  [[topic]]
+  name   = "opencode"
+  script = "opencode.lua"
+
+  [topic.alert_sounds]
+  done    = "assets/opencode-done.wav"
+  error   = "mail"
+  waiting = "off"
+  ```
+  键大小写不敏感，不能与内置声音名或 `off` 冲突；值在启动时校验，缺失或非法时回退到 topic/global 的 `alert_sound`。
+- 脚本 `icon` 支持绝对或相对路径（解析顺序同上），显示在通知正文左侧；`icon_crop = "none"` 可关闭 Windows 对 `appLogoOverride` 的默认圆形裁切，显示完整方形图。`icon_crop` 只作用于脚本成功提供的图标，回退全局图标时仍按默认圆形。
+- `alert_sound` 只支持 WAV，且系统静音或音量为 0 时仍然没有声音。
 - `server.watchdog` 控制心跳超时（默认 `90s`，即 ntfy 两个 keepalive 周期）；本机网络变化或系统从睡眠恢复时几秒内就会重连，不必等满 90s。
 - 脚本返回 `nil` 表示吞掉通知；返回 table 即通知描述，字段见 `docs/PLAN_Init.md` §8.4。
 - 点击动作的 payload 落在 `%LOCALAPPDATA%\ntfy-notifier\pending`，TTL 默认 10 分钟。

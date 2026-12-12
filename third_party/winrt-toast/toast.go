@@ -84,6 +84,9 @@ type Notification struct {
 	// Icon is an optional absolute path to a PNG shown as the app logo.
 	// Relative paths are rejected, because Windows would silently ignore them.
 	Icon string
+	// IconCrop controls the app-logo crop. Empty keeps the Windows default
+	// (circle); "none" shows the image uncropped.
+	IconCrop string
 	// Actions are protocol buttons shown below the message.
 	Actions []Action
 	// ActivationArguments is a URI opened when the toast body is clicked.
@@ -152,6 +155,11 @@ func (n Notification) Validate() error {
 	}
 	if err := validateIcon(n.Icon); err != nil {
 		return err
+	}
+	switch n.IconCrop {
+	case "", "circle", "none":
+	default:
+		return invalidf("IconCrop %q is not empty, %q, or %q", n.IconCrop, "circle", "none")
 	}
 	if err := validateURI("ActivationArguments", n.ActivationArguments); err != nil {
 		return err
@@ -241,7 +249,13 @@ func buildXML(n Notification) (string, error) {
 	if icon != "" {
 		b.WriteString(`<image placement="appLogoOverride" src="`)
 		b.WriteString(xmlEscape(icon))
-		b.WriteString(`"/>`)
+		b.WriteString(`"`)
+		if n.IconCrop != "" {
+			b.WriteString(` hint-crop="`)
+			b.WriteString(xmlEscape(sanitizeXMLString(n.IconCrop)))
+			b.WriteString(`"`)
+		}
+		b.WriteString(`/>`)
 	}
 	if title != "" {
 		fmt.Fprintf(&b, `<text><![CDATA[%s]]></text>`, title)

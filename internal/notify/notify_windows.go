@@ -35,6 +35,7 @@ func (w *windowsNotifier) Notify(_ context.Context, n model.Notification) error 
 		Title:               n.Title,
 		Message:             n.Body,
 		Icon:                n.Icon,
+		IconCrop:            n.IconCrop,
 		ActivationArguments: n.Launch,
 		Audio:               audioFor(n.Sound),
 		Duration:            durationFor(n.Duration),

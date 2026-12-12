@@ -36,18 +36,20 @@ type App struct {
 	cfg      *config.Config
 	log      *slog.Logger
 
-	store     *store.Store
-	pending   *activate.Pending
-	exec      *action.Executor
-	notifier  notify.Notifier
-	engine    *luaengine.Engine
-	router    *router.Router
-	subs      []*subscribe.Subscriber
-	limiter   *router.Limiter
-	quiet     *config.QuietHours
-	limits    map[string]int
-	titles    map[string]string
-	scriptDir string
+	store      *store.Store
+	pending    *activate.Pending
+	exec       *action.Executor
+	notifier   notify.Notifier
+	player     notify.SoundPlayer
+	engine     *luaengine.Engine
+	router     *router.Router
+	subs       []*subscribe.Subscriber
+	limiter    *router.Limiter
+	quiet      *config.QuietHours
+	limits     map[string]int
+	titles     map[string]string
+	scriptDir  string
+	scriptDirs map[string]string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -57,6 +59,9 @@ type App struct {
 	status    subscribe.Status
 	statusErr error
 	lastMsg   map[string]time.Time
+
+	warnMu sync.Mutex
+	warned map[string]bool
 
 	pausedUntil atomic.Int64
 
@@ -103,16 +108,31 @@ func NewForTest(cfgPath string, log *slog.Logger) (*App, error) {
 }
 
 func newApp(cfgPath string, log *slog.Logger, st *store.Store) (*App, error) {
+	if abs, err := filepath.Abs(cfgPath); err == nil {
+		cfgPath = abs
+	}
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return nil, err
 	}
 	cfgDir := filepath.Dir(cfgPath)
+	// An explicit relative script path is relative to the config file. Resolve
+	// it before the engine captures the path, so relative icons and sounds are
+	// looked up next to the script that actually runs.
+	for i := range cfg.Topics {
+		if s := strings.TrimSpace(cfg.Topics[i].Script); s != "" && !isAbsAssetPath(s) {
+			cfg.Topics[i].Script = filepath.Join(cfgDir, s)
+		}
+	}
 	scriptDir := cfg.ResolveScriptsDir(cfgPath)
 	if scriptDir != "" {
 		if err := os.MkdirAll(scriptDir, 0o755); err != nil {
 			return nil, fmt.Errorf("scripts dir: %w", err)
 		}
+	}
+	scriptDirs := make(map[string]string, len(cfg.Topics))
+	for _, t := range cfg.Topics {
+		scriptDirs[t.Name] = filepath.Dir(t.ScriptPath(scriptDir))
 	}
 	iconPath := cfg.App.Icon
 	if iconPath != "" && !filepath.IsAbs(iconPath) {
@@ -149,23 +169,25 @@ func newApp(cfgPath string, log *slog.Logger, st *store.Store) (*App, error) {
 	}
 
 	a := &App{
-		cfgPath:   cfgPath,
-		cfgDir:    cfgDir,
-		iconPath:  iconPath,
-		cfg:       cfg,
-		log:       log,
-		store:     st,
-		pending:   pending,
-		exec:      ex,
-		notifier:  ntf,
-		engine:    engine,
-		limiter:   router.NewLimiter(cfg.Notify.MaxPerMin),
-		quiet:     quiet,
-		limits:    limits,
-		titles:    titles,
-		scriptDir: scriptDir,
-		ctx:       context.Background(),
-		lastMsg:   map[string]time.Time{},
+		cfgPath:    cfgPath,
+		cfgDir:     cfgDir,
+		iconPath:   iconPath,
+		cfg:        cfg,
+		log:        log,
+		store:      st,
+		pending:    pending,
+		exec:       ex,
+		notifier:   ntf,
+		player:     notify.NewSoundPlayer(log),
+		engine:     engine,
+		limiter:    router.NewLimiter(cfg.Notify.MaxPerMin),
+		quiet:      quiet,
+		limits:     limits,
+		titles:     titles,
+		scriptDir:  scriptDir,
+		scriptDirs: scriptDirs,
+		ctx:        context.Background(),
+		lastMsg:    map[string]time.Time{},
 	}
 	return a, nil
 }
@@ -301,6 +323,9 @@ func (a *App) process(m model.Message) {
 		a.stats.Suppressed.Add(1)
 		return
 	}
+	// An explicit silent from the script also opts out of the configured alert
+	// sound; the default priority mapping does not.
+	scriptSilent := handled && spec != nil && strings.EqualFold(spec.Sound, "silent")
 	if !handled {
 		spec = a.defaultSpec(m)
 	}
@@ -310,12 +335,21 @@ func (a *App) process(m model.Message) {
 		return
 	}
 
+	alertSound := a.alertSoundFor(spec, m.Topic)
+	playAlert := alertSound != "" && !scriptSilent
+	if playAlert {
+		// The app plays the sound itself so that it survives Do Not Disturb.
+		// Silence the toast to avoid a double sound when DND is off.
+		n.Sound = "silent"
+	}
+
 	if a.quiet != nil && a.quiet.Contains(now) {
 		if strings.EqualFold(a.cfg.Notify.QuietAction, "drop") {
 			a.stats.Quiet.Add(1)
 			return
 		}
 		n.Sound = "silent"
+		playAlert = false
 	}
 
 	perMin, ok := a.limits[m.Topic]
@@ -327,7 +361,13 @@ func (a *App) process(m model.Message) {
 		a.log.Debug("rate limited", "topic", m.Topic)
 		return
 	}
-	if err := a.notifier.Notify(a.ctx, *n); err != nil {
+	notifyErr := a.notifier.Notify(a.ctx, *n)
+	if playAlert && a.player != nil {
+		if err := a.player.Play(alertSound); err != nil {
+			a.log.Warn("alert sound failed", "topic", m.Topic, "sound", alertSound, "err", err)
+		}
+	}
+	if notifyErr != nil {
 		a.stats.Errors.Add(1)
 		return
 	}
@@ -366,7 +406,6 @@ func (a *App) defaultSpec(m model.Message) *model.Spec {
 		Body:     m.Message,
 		Priority: m.Priority,
 		Sound:    soundForPriority(m.Priority),
-		Duration: durationForPriority(m.Priority),
 		Click:    m.Click,
 	}
 	for _, ra := range m.Actions {
@@ -415,11 +454,17 @@ func (a *App) normalizeSpec(spec *model.Spec, m model.Message) {
 	default:
 		spec.Sound = "default"
 	}
-	if spec.Duration == "" {
-		spec.Duration = durationForPriority(spec.Priority)
-	}
-	if spec.Duration != "long" {
-		spec.Duration = "short"
+	spec.Duration = resolveDuration(spec.Duration, a.cfg.DurationForTopic(m.Topic), spec.Priority)
+	spec.Icon = a.resolveIconPath(spec.Icon, m.Topic)
+	switch spec.IconCrop {
+	case "", "circle":
+		spec.IconCrop = ""
+	case "none":
+	default:
+		a.warnOnce("icon_crop:"+m.Topic+":"+spec.IconCrop,
+			"unknown script icon_crop, using default crop",
+			"topic", m.Topic, "icon_crop", spec.IconCrop)
+		spec.IconCrop = ""
 	}
 	if spec.Click != "" && a.exec.Validate(model.Action{Type: model.ActionOpen, URL: spec.Click}) != nil {
 		spec.Click = ""
@@ -442,13 +487,14 @@ func (a *App) normalizeSpec(spec *model.Spec, m model.Message) {
 }
 
 func (a *App) buildNotification(spec *model.Spec) *model.Notification {
-	icon := a.pickIcon(spec.Icon)
+	icon, iconCrop := a.pickIcon(spec.Icon, spec.IconCrop)
 	n := &model.Notification{
 		Title:    spec.Title,
 		Body:     spec.Body,
 		Sound:    spec.Sound,
 		Duration: spec.Duration,
 		Icon:     icon,
+		IconCrop: iconCrop,
 		Tag:      spec.Tag,
 		Group:    spec.Group,
 	}
@@ -501,22 +547,143 @@ func (a *App) materialize(act model.Action) (string, bool) {
 	return activate.URI(a.cfg.App.Scheme, id), true
 }
 
-func (a *App) pickIcon(specIcon string) string {
-	if specIcon != "" {
-		if filepath.IsAbs(specIcon) {
-			if _, err := os.Stat(specIcon); err == nil {
-				return specIcon
-			}
-		}
-		a.log.Warn("script icon is not an absolute existing path", "icon", specIcon)
+// pickIcon returns the icon to display and the crop mode that applies to it.
+// The script icon has already been resolved to an absolute path by
+// normalizeSpec. The crop is only kept when the script icon is actually used;
+// falling back to the app icon keeps the previous appearance.
+func (a *App) pickIcon(specIcon, specCrop string) (string, string) {
+	if specIcon != "" && fileExists(specIcon) {
+		return specIcon, specCrop
 	}
-	if a.iconPath != "" {
-		if _, err := os.Stat(a.iconPath); err == nil {
-			return a.iconPath
-		}
+	if a.iconPath != "" && fileExists(a.iconPath) {
+		return a.iconPath, ""
 	}
-	return ""
+	return "", ""
 }
+
+// resolveIconPath resolves a script icon against the script, scripts and config
+// directories. An unknown icon falls back to the configured app icon.
+func (a *App) resolveIconPath(icon, topic string) string {
+	icon = strings.TrimSpace(icon)
+	if icon == "" {
+		return ""
+	}
+	path, ok := a.resolveAsset(icon, topic)
+	if !ok {
+		a.warnOnce("icon:"+topic+":"+icon,
+			"script icon not found, falling back to app icon",
+			"topic", topic, "icon", icon)
+		return ""
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg":
+	default:
+		a.warnOnce("icon-ext:"+topic+":"+path,
+			"script icon has an unusual extension; Windows may not display it",
+			"topic", topic, "icon", path)
+	}
+	return path
+}
+
+// alertSoundFor picks the sound for one message: script state/direct value
+// first, then the topic/global config fallback. An invalid script value falls
+// back instead of silencing the notification.
+func (a *App) alertSoundFor(spec *model.Spec, topic string) string {
+	fallback := a.cfg.AlertSoundForTopic(topic)
+	value := ""
+	if spec != nil {
+		value = strings.TrimSpace(spec.AlertSound)
+	}
+	if value == "" {
+		return fallback
+	}
+	if mapped, ok := a.cfg.AlertSoundForKey(topic, value); ok {
+		value = strings.TrimSpace(mapped)
+	}
+	if config.IsAlertSoundOff(value) {
+		return ""
+	}
+	resolved, ok := a.resolveScriptAlertSound(value, topic)
+	if !ok {
+		return fallback
+	}
+	return resolved
+}
+
+func (a *App) resolveScriptAlertSound(sound, topic string) (string, bool) {
+	sound = strings.TrimSpace(sound)
+	if sound == "" || config.IsAlertSoundOff(sound) {
+		return "", true
+	}
+	if config.IsAlertSoundName(sound) {
+		return sound, true
+	}
+	path, ok := a.resolveAsset(sound, topic)
+	if !ok {
+		a.warnOnce("alert-sound:"+topic+":"+sound,
+			"script alert sound not found, keeping the configured fallback",
+			"topic", topic, "sound", sound)
+		return "", false
+	}
+	if !strings.EqualFold(filepath.Ext(path), ".wav") {
+		a.warnOnce("alert-sound-ext:"+topic+":"+path,
+			"script alert sound must be a .wav file, keeping the configured fallback",
+			"topic", topic, "sound", path)
+		return "", false
+	}
+	return path, true
+}
+
+// resolveAsset resolves an icon/sound path. Absolute paths are used as-is;
+// relative paths are tried against the script directory, the scripts directory
+// and finally the config directory.
+func (a *App) resolveAsset(name, topic string) (string, bool) {
+	if isAbsAssetPath(name) {
+		return name, fileExists(name)
+	}
+	seen := make(map[string]bool, 3)
+	for _, dir := range []string{a.scriptDirFor(topic), a.scriptDir, a.cfgDir} {
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		path := filepath.Join(dir, name)
+		if fileExists(path) {
+			return path, true
+		}
+	}
+	return "", false
+}
+
+func (a *App) scriptDirFor(topic string) string {
+	if dir, ok := a.scriptDirs[topic]; ok {
+		return dir
+	}
+	return a.scriptDir
+}
+
+func (a *App) warnOnce(key, msg string, args ...any) {
+	a.warnMu.Lock()
+	if a.warned == nil {
+		a.warned = make(map[string]bool)
+	}
+	if a.warned[key] {
+		a.warnMu.Unlock()
+		return
+	}
+	a.warned[key] = true
+	a.warnMu.Unlock()
+	a.log.Warn(msg, args...)
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+// isAbsAssetPath accepts POSIX, Windows drive-letter and UNC paths so tests on
+// Linux and the Windows build behave the same.
+func isAbsAssetPath(p string) bool { return config.IsAbsoluteSoundPath(p) }
 
 func (a *App) Pause(d time.Duration) {
 	a.pausedUntil.Store(time.Now().Add(d).Unix())
@@ -634,12 +801,13 @@ func (a *App) TestToast() error {
 	if err != nil {
 		return err
 	}
+	icon, _ := a.pickIcon("", "")
 	n := model.Notification{
 		Title:    a.cfg.App.Name,
 		Body:     "测试通知：点击复制文本",
 		Sound:    "default",
-		Duration: "short",
-		Icon:     a.pickIcon(""),
+		Duration: resolveDuration("", a.cfg.Notify.Duration, 3),
+		Icon:     icon,
 		Launch:   activate.URI(a.cfg.App.Scheme, id),
 		Tag:      "test-toast",
 		Group:    "ntfy-test",
@@ -694,4 +862,22 @@ func durationForPriority(p int) string {
 		return "long"
 	}
 	return "short"
+}
+
+// resolveDuration picks the toast duration. Precedence: the value returned by
+// the Lua script, then config (topic override, then notify.duration), then the
+// ntfy priority. Windows only understands short and long, so anything else
+// degrades to short.
+func resolveDuration(scriptValue, configured string, priority int) string {
+	d := strings.ToLower(strings.TrimSpace(scriptValue))
+	if d == "" {
+		d = strings.ToLower(strings.TrimSpace(configured))
+	}
+	if d == "" {
+		d = durationForPriority(priority)
+	}
+	if d != "long" {
+		return "short"
+	}
+	return "long"
 }

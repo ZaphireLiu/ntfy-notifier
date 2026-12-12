@@ -251,3 +251,285 @@ max_message_age = "-1s"
 		t.Fatal("expected negative topic max_message_age error")
 	}
 }
+
+func TestAlertSoundDefaultOff(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AlertSoundForTopic("sms"); got != "" {
+		t.Fatalf("default alert sound = %q, want disabled", got)
+	}
+}
+
+func TestAlertSoundInheritanceAndOverrides(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[notify]
+alert_sound = "reminder"
+
+[[topic]]
+name = "inherit"
+
+[[topic]]
+name = "custom"
+alert_sound = 'C:\Sounds\done.wav'
+
+[[topic]]
+name = "off"
+alert_sound = "off"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AlertSoundForTopic("inherit"); got != "reminder" {
+		t.Fatalf("inherited alert sound = %q", got)
+	}
+	if got := cfg.AlertSoundForTopic("custom"); got != `C:\Sounds\done.wav` {
+		t.Fatalf("custom alert sound = %q", got)
+	}
+	if got := cfg.AlertSoundForTopic("off"); got != "" {
+		t.Fatalf("topic alert sound should be disabled, got %q", got)
+	}
+}
+
+func TestAlertSoundUnknownNameRejected(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[notify]
+alert_sound = "ding"
+
+[[topic]]
+name = "sms"
+`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected unknown alert_sound error")
+	}
+}
+
+func TestAlertSoundPathMustBeWav(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+alert_sound = 'C:\Sounds\done.mp3'
+`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected non-wav alert_sound error")
+	}
+}
+
+func TestAlertSoundRelativePathResolved(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[notify]
+alert_sound = "assets/global.wav"
+
+[[topic]]
+name = "custom"
+alert_sound = "assets/topic.wav"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.AlertSoundForTopic("custom"); got != filepath.Join(filepath.Dir(path), "assets/topic.wav") {
+		t.Fatalf("topic alert sound = %q", got)
+	}
+
+	cfg.Notify.AlertSound = "assets/global.wav"
+	cfg.Topics[0].AlertSound = nil
+	cfg.resolveAlertSoundPaths(filepath.Dir(path))
+	if got := cfg.AlertSoundForTopic("custom"); got != filepath.Join(filepath.Dir(path), "assets/global.wav") {
+		t.Fatalf("global alert sound = %q", got)
+	}
+}
+
+func TestAlertSoundsMapping(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "opencode"
+
+[topic.alert_sounds]
+done = "assets/done.wav"
+Error = "mail"
+waiting = "off"
+
+[[topic]]
+name = "other"
+alert_sound = "reminder"
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		key  string
+		want string
+	}{
+		{"done", filepath.Join(filepath.Dir(path), "assets", "done.wav")},
+		{"ERROR", "mail"},
+		{"waiting", "off"},
+	}
+	for _, c := range cases {
+		got, ok := cfg.AlertSoundForKey("opencode", c.key)
+		if !ok || got != c.want {
+			t.Fatalf("AlertSoundForKey(%q) = %q, %v; want %q, true", c.key, got, ok, c.want)
+		}
+	}
+	if _, ok := cfg.AlertSoundForKey("opencode", "missing"); ok {
+		t.Fatal("missing key should not resolve")
+	}
+	if got := cfg.AlertSoundForTopic("other"); got != "reminder" {
+		t.Fatalf("following topic alert sound = %q, want reminder", got)
+	}
+}
+
+func TestAlertSoundsValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "reserved key",
+			body: "done = \"mail\"\nmail = \"mail\"",
+		},
+		{
+			name: "bad key",
+			body: "\"bad key\" = \"mail\"",
+		},
+		{
+			name: "bad value",
+			body: "done = \"ding\"",
+		},
+		{
+			name: "non-wav value",
+			body: "done = \"done.mp3\"",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "opencode"
+
+[topic.alert_sounds]
+`+c.body+`
+`)
+			if _, err := Load(path); err == nil {
+				t.Fatal("expected alert_sounds validation error")
+			}
+		})
+	}
+}
+
+func TestDurationInheritanceAndOverrides(t *testing.T) {
+	path := writeConfig(t, `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[notify]
+duration = "LONG"
+
+[[topic]]
+name = "inherit"
+
+[[topic]]
+name = "custom"
+duration = "short"
+
+[[topic]]
+name = "priority"
+duration = ""
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Notify.Duration != "long" {
+		t.Fatalf("notify.duration not normalized: %q", cfg.Notify.Duration)
+	}
+	if got := cfg.DurationForTopic("inherit"); got != "long" {
+		t.Fatalf("inherited duration = %q, want long", got)
+	}
+	if got := cfg.DurationForTopic("custom"); got != "short" {
+		t.Fatalf("topic duration = %q, want short", got)
+	}
+	if got := cfg.DurationForTopic("priority"); got != "" {
+		t.Fatalf("empty topic duration = %q, want priority fallback", got)
+	}
+	if got := cfg.DurationForTopic("unknown"); got != "long" {
+		t.Fatalf("unknown topic duration = %q, want global", got)
+	}
+}
+
+func TestInvalidDurationRejected(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "global",
+			body: `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[notify]
+duration = "forever"
+
+[[topic]]
+name = "sms"
+`,
+		},
+		{
+			name: "topic",
+			body: `
+[server]
+base_url = "https://ntfy.example.com"
+token = "x"
+
+[[topic]]
+name = "sms"
+duration = "5s"
+`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := Load(writeConfig(t, c.body)); err == nil {
+				t.Fatal("expected duration validation error")
+			}
+		})
+	}
+}

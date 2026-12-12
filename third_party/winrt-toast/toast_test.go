@@ -34,6 +34,9 @@ func TestValidate(t *testing.T) {
 		{"icon uri ok", Notification{Title: "x", Icon: "file:///C:/icons/a.png"}, false},
 		{"icon relative", Notification{Title: "x", Icon: `assets\a.png`}, true},
 		{"icon bare name", Notification{Title: "x", Icon: "a.png"}, true},
+		{"icon crop none ok", Notification{Title: "x", Icon: `C:\icons\a.png`, IconCrop: "none"}, false},
+		{"icon crop circle ok", Notification{Title: "x", Icon: `C:\icons\a.png`, IconCrop: "circle"}, false},
+		{"icon crop invalid", Notification{Title: "x", Icon: `C:\icons\a.png`, IconCrop: "square"}, true},
 		{"tag group ok", Notification{Title: "x", Tag: "t", Group: "g"}, false},
 		{"tag too long", Notification{Title: "x", Tag: strings.Repeat("a", 65)}, true},
 		{"group too long", Notification{Title: "x", Group: strings.Repeat("a", 65)}, true},
@@ -90,6 +93,30 @@ func TestBuildXML(t *testing.T) {
 		if !strings.Contains(x, want) {
 			t.Fatalf("buildXML missing %q in:\n%s", want, x)
 		}
+	}
+}
+
+func TestBuildXMLIconCrop(t *testing.T) {
+	n := Notification{
+		Title:    "t",
+		Icon:     `C:\icons\a.png`,
+		IconCrop: "none",
+	}
+	x, err := buildXML(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(x, `<image placement="appLogoOverride" src="C:\icons\a.png" hint-crop="none"/>`) {
+		t.Fatalf("buildXML missing uncropped image in:\n%s", x)
+	}
+
+	n.IconCrop = ""
+	x, err = buildXML(n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(x, "hint-crop") {
+		t.Fatalf("default crop should not emit hint-crop:\n%s", x)
 	}
 }
 
